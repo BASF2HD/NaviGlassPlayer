@@ -553,7 +553,12 @@ function _computeLayoutForViewport(width, height) {
         availH = Math.max(90, maxAvailHForWidth);
     }
 
-    const layout = computeCoverFlowLayout(safeW, safeH, { availH, fullscreen, portrait: false });
+    const layout = computeCoverFlowLayout(safeW, safeH, {
+        availH,
+        fullscreen,
+        portrait: false,
+        normalizePerspective: true,
+    });
     defaultYOffsetWorld = _computeDefaultTopShiftWorld(layout, topClearancePx);
     return layout;
 }
@@ -806,15 +811,25 @@ class SlideCard extends THREE.Object3D {
         this.reflectionPlane.position.set(0, -planeH, 0);
         this.reflectionPlane.renderOrder = baseRenderOrder;
 
-        // Exact iTunes sRGB brightness attenuation (1.0 center -> 0.8 at ±1 -> 0.1 at ±8 -> 0.0 at ±9)
-        // with opaque occlusion across -8..+8 (zero ghosting on covers OR reflections!) and smooth
-        // alpha fade-out across outer fade zone (±8 -> ±9) against NaviGlassPlayer's dark backdrop.
+        // Keep visible side covers bright and evenly lit (matching macOS iTunes
+        // fast-scroll captures) with a gentle fade only at the extreme left/right
+        // edges (alpha < 0.30, slots ±6..±9) so fast scrolling never produces
+        // opaque black-shaded slabs on the trailing side.
         const clampedAlpha = _clamp(alpha, 0.0, 1.0);
-        const linearBrightness = _srgbBrightnessToLinear(clampedAlpha);
-        const edgeFadeOpacity =
-            clampedAlpha >= MIN_STACK_OPAQUE_ALPHA
-                ? 1.0
-                : _clamp(clampedAlpha / MIN_STACK_OPAQUE_ALPHA, 0.0, 1.0);
+        const EDGE_FADE_START = 0.30;
+        let srgbBrightness;
+        let edgeFadeOpacity;
+        if (clampedAlpha >= EDGE_FADE_START) {
+            const t = (clampedAlpha - EDGE_FADE_START) / (1.0 - EDGE_FADE_START);
+            srgbBrightness = 0.78 + 0.22 * t;
+            edgeFadeOpacity = 1.0;
+        } else {
+            const t = clampedAlpha / EDGE_FADE_START;
+            const smooth = t * t * (3.0 - 2.0 * t);
+            srgbBrightness = 0.32 + 0.46 * smooth;
+            edgeFadeOpacity = smooth;
+        }
+        const linearBrightness = _srgbBrightnessToLinear(srgbBrightness);
 
         this.topMaterial.color.setRGB(linearBrightness, linearBrightness, linearBrightness);
         this.topMaterial.opacity = edgeFadeOpacity;

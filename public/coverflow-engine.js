@@ -81,11 +81,12 @@ export const mapZWorld = (zUnits, zMax = C.Z_MAX) => 1.0 + (zUnits * C.Z_RANGE) 
  * @param {number|null} [options.availH=null] Available vertical height excluding chrome.
  * @param {boolean} [options.fullscreen=false] Fullscreen ratio (19/30 vs 2/3).
  * @param {boolean} [options.portrait=false] Portrait media mode (2:3 aspect, 3/4 overlap).
+ * @param {boolean} [options.normalizePerspective=false] Preserve iTunes 10.7 side-cover depth & visible width across full-height/narrow viewports.
  */
 export function computeCoverFlowLayout(viewW, viewH, options = {}) {
     const safeW = Math.max(1, Number(viewW) || 1);
     const safeH = Math.max(1, Number(viewH) || 1);
-    const { availH = null, fullscreen = false, portrait = false } = options;
+    const { availH = null, fullscreen = false, portrait = false, normalizePerspective = false } = options;
 
     const ah = availH == null ? safeH : Math.max(1, Number(availH));
     const ahInt = trunc(ah);
@@ -98,8 +99,22 @@ export function computeCoverFlowLayout(viewW, viewH, options = {}) {
     const coverH = baseH;
     const coverWInt = Math.max(1, trunc(coverW));
 
-    // Verified against live D3D9 GPU matrices & x87 FPU stack: uses unscaled baseW
-    const gapInset = trunc(baseW * 0.25);
+    // Right-handed Three.js normalized plane dimensions
+    const planeW = (2.0 * coverW) / safeW; // equals 2 * baseW / safeH
+    const planeH = (2.0 * coverH) / safeH; // equals 2 * baseH / safeH
+    const centerZWorld = mapZWorld(C.CENTER_Z_UNITS, C.Z_MAX);
+
+    // In original iTunes 10.7's wide strip (aspect ~2.4..2.8, availH/H ~0.81),
+    // side cover ±1 shows ~59% of center width with its front edge ~97% as tall as center.
+    // normalizePerspective preserves those exact proportions on taller/narrower app viewports.
+    const gapInset = normalizePerspective ? trunc(coverW * 0.118) : trunc(baseW * 0.25);
+    const sideZWorld = normalizePerspective
+        ? centerZWorld / 0.97 + 0.5 * planeW * Math.sin(C.SIDE_ANGLE_DEG * DEG2RAD)
+        : mapZWorld(C.SIDE_Z_UNITS, C.Z_MAX);
+    const sideZUnits = normalizePerspective
+        ? ((sideZWorld - 1.0) * C.Z_MAX) / C.Z_RANGE
+        : C.SIDE_Z_UNITS;
+
     const overlap = portrait ? idiv(trunc(coverW * 3.0), 4) : idiv(trunc(coverW * 6.0), 7);
     const sideStep = coverWInt - overlap;
     const outerExtra = idiv(overlap, 4);
@@ -108,9 +123,6 @@ export function computeCoverFlowLayout(viewW, viewH, options = {}) {
     const baselineY = idiv(ahInt, 10) - idiv(ahInt - baseH, 2) + ahInt;
     const yTop = baselineY - coverH - coverH / 3.0;
 
-    // Right-handed Three.js normalized plane dimensions
-    const planeW = (2.0 * coverW) / safeW; // equals 2 * baseW / safeH
-    const planeH = (2.0 * coverH) / safeH; // equals 2 * baseH / safeH
     const centerYWorld = mapYWorld(yTop + coverH * 0.5, safeH);
     const cameraEyeX = mapXWorld(safeW * 0.5, safeW);
     const cameraEyeY = mapYWorld((safeH * (50.0 - C.CAMERA_EYE_Y_OFFSET_PCT)) / 100.0, safeH);
@@ -122,6 +134,7 @@ export function computeCoverFlowLayout(viewW, viewH, options = {}) {
         availH: ah,
         fullscreen: Boolean(fullscreen),
         portrait: Boolean(portrait),
+        normalizePerspective: Boolean(normalizePerspective),
         baseW,
         baseH,
         coverW,
@@ -137,8 +150,9 @@ export function computeCoverFlowLayout(viewW, viewH, options = {}) {
         planeW,
         planeH,
         centerYWorld,
-        centerZWorld: mapZWorld(C.CENTER_Z_UNITS, C.Z_MAX),
-        sideZWorld: mapZWorld(C.SIDE_Z_UNITS, C.Z_MAX),
+        centerZWorld,
+        sideZWorld,
+        sideZUnits,
         cameraEyeX,
         cameraEyeY,
         numSide: C.NUM_SIDE_COVERS,
@@ -160,6 +174,7 @@ export function computeSlotTarget(relIndex, layout) {
     const halfW = idiv(wInt, 2);
     const step = wInt - layout.overlap;
     const nSide = layout.numSide;
+    const sideZ = layout.sideZUnits ?? C.SIDE_Z_UNITS;
 
     if (relIndex === 0) {
         return { angle: 0.0, x: layout.centerX - halfW, z: C.CENTER_Z_UNITS };
@@ -169,7 +184,7 @@ export function computeSlotTarget(relIndex, layout) {
         return {
             angle: C.SIDE_ANGLE_DEG,
             x: layout.centerX - halfW + layout.gapInset - wInt - (k - 1) * step,
-            z: C.SIDE_Z_UNITS,
+            z: sideZ,
         };
     }
     if (relIndex > 0 && relIndex <= nSide) {
@@ -177,7 +192,7 @@ export function computeSlotTarget(relIndex, layout) {
         return {
             angle: -C.SIDE_ANGLE_DEG,
             x: layout.centerX - halfW - layout.gapInset + wInt + (k - 1) * step,
-            z: C.SIDE_Z_UNITS,
+            z: sideZ,
         };
     }
     if (relIndex < -nSide) {
@@ -185,14 +200,14 @@ export function computeSlotTarget(relIndex, layout) {
         return {
             angle: C.SIDE_ANGLE_DEG,
             x: layout.centerX - halfW + layout.gapInset - wInt - nSide * step - extraK * (step + layout.outerExtra),
-            z: C.SIDE_Z_UNITS,
+            z: sideZ,
         };
     }
     const extraK = relIndex - nSide;
     return {
         angle: -C.SIDE_ANGLE_DEG,
         x: layout.centerX - halfW - layout.gapInset + wInt + nSide * step + extraK * (step + layout.outerExtra),
-        z: C.SIDE_Z_UNITS,
+        z: sideZ,
     };
 }
 
@@ -681,24 +696,48 @@ export class CoverFlowEngine {
     }
 
     /**
-     * Return visible covers (opacity > 0) sorted strictly outside-in by descending |center_dx|,
-     * matching Apple iTunes 10.7's qsort painter's order (`0x105ce030` + `0x105cdfd0`).
+     * Return visible covers (opacity > 0) sorted strictly outside-in for painter's order.
+     *
+     * Sorts by logical slot distance |albumIndex - selectedIndex| descending so inner
+     * covers always draw on top of outer covers during rapid multi-album sweeps (never
+     * letting rel=+2 draw over rel=+1 or a tilted side cover slice across the center
+     * cover), while smoothly keeping any outgoing center cover on top until the
+     * incoming center cover passes it in Z depth.
      */
     getOrderedVisibleCovers(yOffsetDeltaWorld = 0.0) {
         const out = [];
+        const centerCover = this.covers.get(this.selectedIndex);
+        const centerZ = centerCover ? centerCover.z : C.CENTER_Z_UNITS;
+
         for (const c of this.covers.values()) {
             const tr = computeThreeCoverTransform(c, this.layout, yOffsetDeltaWorld);
             if (tr.alpha > 0.0) {
+                const absRel = Math.abs(c.albumIndex - this.selectedIndex);
+                const isFrontHandover = absRel > 0 && c.z < centerZ - 0.5;
                 out.push({
                     albumIndex: c.albumIndex,
                     state: c,
                     transform: tr,
+                    _absRel: absRel,
+                    _frontHandover: isFrontHandover,
                 });
             }
         }
         out.sort((a, b) => {
-            const diff = b.transform.distFromCenterPx - a.transform.distFromCenterPx;
-            if (Math.abs(diff) > 1e-6) return diff;
+            // Outgoing center cover stays smoothly on top only while strictly closer in Z
+            if (a._frontHandover !== b._frontHandover) {
+                return a._frontHandover ? 1 : -1;
+            }
+            if (a._frontHandover && b._frontHandover) {
+                const zDiff = b.state.z - a.state.z;
+                if (Math.abs(zDiff) > 1e-6) return zDiff;
+            }
+            // Strictly outside-in by logical distance from selectedIndex
+            if (a._absRel !== b._absRel) {
+                return b._absRel - a._absRel;
+            }
+            const distDiff = b.transform.distFromCenterPx - a.transform.distFromCenterPx;
+            if (Math.abs(distDiff) > 1e-6) return distDiff;
             return a.albumIndex - b.albumIndex;
         });
         return out;

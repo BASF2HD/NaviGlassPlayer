@@ -206,3 +206,23 @@ test("continuous opacity, reflection fade, and outside-in draw ordering match iT
     assert.ok(Math.abs(centerTr.reflectionSeamAlpha - 0.4) < 1e-6);
     assert.ok(Math.abs(centerTr.reflectionFarAlpha - 0.05) < 1e-6);
 });
+
+test("fast multi-album jump never draws outer side covers in front of inner side covers or the center cover", () => {
+    const layout = computeCoverFlowLayout(1280, 650, { availH: 430 });
+    const engine = new CoverFlowEngine(layout, 40, 10);
+
+    // Jump 3 albums left (10 -> 7), skipping over 9 (rel=+2) and 8 (rel=+1)
+    engine.setTarget(7);
+    for (let frame = 1; frame <= 60 && engine.animating; frame += 1) {
+        engine.step(1 / 60);
+        const ordered = engine.getOrderedVisibleCovers();
+        const posOf = (idx) => ordered.findIndex((o) => o.albumIndex === idx);
+        const pCenter = posOf(7);
+        const pSide1 = posOf(8);
+        const pSide2 = posOf(9);
+        assert.ok(pCenter >= 0 && pSide1 >= 0 && pSide2 >= 0);
+        // Side +2 must ALWAYS draw before (behind) Side +1, and Side +1 before (behind) Center
+        assert.ok(pSide2 < pSide1, `Frame ${frame}: rel=+2 (${pSide2}) drew on top of rel=+1 (${pSide1})`);
+        assert.ok(pSide1 < pCenter, `Frame ${frame}: rel=+1 (${pSide1}) drew on top of center (${pCenter})`);
+    }
+});
