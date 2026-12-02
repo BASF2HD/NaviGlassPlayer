@@ -12,6 +12,7 @@ import {
     getSideCount,
     getActiveCoverBounds,
     getCenterCoverMetrics,
+    setCaptionReserveHeight,
     setNaviGlassPlayerOffsetY,
     worldToScreenX,
     worldToScreenY,
@@ -143,6 +144,8 @@ const elements = {
     trackArtist: document.getElementById("track-artist"),
     trackAlbum: document.getElementById("track-album"),
     btnInfoMenu: document.getElementById("btn-info-menu"),
+    btnInfoFavourite: document.getElementById("btn-info-favourite"),
+    infoFavouriteIconPath: document.getElementById("info-favourite-icon-path"),
     infoContextMenu: document.getElementById("info-context-menu"),
     btnDrawer: document.getElementById("btn-drawer"),
     btnPrev: document.getElementById("btn-prev"),
@@ -255,7 +258,24 @@ const browseButtons = [
 const initialSettings = loadSettings();
 const audioOutputSettings = createAudioOutputSettings(elements.audioPlayer);
 
+const DEFAULT_CAPTION_FONT_SIZES = Object.freeze({ title: 50, artist: 31, album: 31 });
+
 let albumInfoFontScale = initialSettings.fontScale;
+let captionFontSizes = (() => {
+    try {
+        const saved = JSON.parse(window.localStorage.getItem("naviglassplayer-caption-font-sizes") || "null");
+        if (saved && typeof saved === "object") {
+            const title = Math.max(10, Math.min(80, Math.round(Number(saved.title) || DEFAULT_CAPTION_FONT_SIZES.title)));
+            const artist = Math.max(10, Math.min(80, Math.round(Number(saved.artist) || DEFAULT_CAPTION_FONT_SIZES.artist)));
+            const album = Math.max(10, Math.min(80, Math.round(Number(saved.album) || DEFAULT_CAPTION_FONT_SIZES.album)));
+            if (title === 40 && artist === 25 && album === 25) {
+                return { ...DEFAULT_CAPTION_FONT_SIZES };
+            }
+            return { title, artist, album };
+        }
+    } catch (_error) {}
+    return { ...DEFAULT_CAPTION_FONT_SIZES };
+})();
 let browseEntries = [];
 let browseCountKey = "";
 let browseCountFailed = false;
@@ -1386,6 +1406,8 @@ function normalizeTrack(track, options = {}) {
         duration: Number(track.duration || 0),
         trackNo: Number(track.track || options.trackNo || 0),
         bitRate: Number(track.bitRate || track.bitrate || 0),
+        codec: pickText(track.codec, track.contentType),
+        playCount: Number(track.playCount || track.play_count || 0),
         suffix: pickText(track.suffix, options.suffix),
         year,
         genre,
@@ -3988,6 +4010,21 @@ function renderInfoActionMenu() {
     elements.btnInfoMenu.classList.toggle("hidden", !hasSubject);
     elements.btnInfoMenu.classList.toggle("is-menu-open", menuOpen);
     elements.btnInfoMenu.setAttribute("aria-expanded", String(menuOpen));
+    if (elements.btnInfoFavourite && elements.infoFavouriteIconPath) {
+        const starred = subject?.type === "album"
+            ? Boolean(subject.entry?.starred)
+            : Boolean(subject?.track?.starred);
+        const favLabel = getSubjectFavouriteLabel(subject);
+        elements.btnInfoFavourite.classList.toggle("hidden", !hasSubject);
+        elements.btnInfoFavourite.classList.toggle("is-active", starred);
+        elements.btnInfoFavourite.setAttribute("aria-pressed", String(starred));
+        elements.btnInfoFavourite.setAttribute("aria-label", favLabel);
+        elements.btnInfoFavourite.setAttribute("title", favLabel);
+        elements.infoFavouriteIconPath.setAttribute(
+            "d",
+            starred ? HEART_ICON_FILLED_PATH : HEART_ICON_OUTLINE_PATH
+        );
+    }
 
     if (!hasSubject || state.activeInfoMenuMode === "closed") {
         if (state.activeInfoMenuMode === "closed") {
@@ -4456,18 +4493,32 @@ function renderSettingsDropdown() {
     const canGrow = albumInfoFontScale < MAX_FONT_SCALE - 0.01;
     const canReset = Math.abs(albumInfoFontScale - DEFAULT_FONT_SCALE) > 0.01;
 
+    const isCaptionDefault =
+        captionFontSizes.title === DEFAULT_CAPTION_FONT_SIZES.title &&
+        captionFontSizes.artist === DEFAULT_CAPTION_FONT_SIZES.artist &&
+        captionFontSizes.album === DEFAULT_CAPTION_FONT_SIZES.album;
+
     elements.settingsDropdown.innerHTML = `
         <div class="browse-dropdown-section">
             <div class="settings-stack">
-                <div class="settings-stepper">
-                    <button class="settings-step-btn" data-settings-action="font-down" ${canShrink ? "" : "disabled"}>A-</button>
-                    <button class="settings-step-btn" data-settings-action="font-reset" ${canReset ? "" : "disabled"}>100%</button>
-                    <button class="settings-step-btn" data-settings-action="font-up" ${canGrow ? "" : "disabled"}>A+</button>
-                </div>
                 <div class="settings-summary">
                     <span class="browse-dropdown-label">Album Info Font</span>
-                    <span class="browse-dropdown-meta">${fontPercent}%</span>
+                    <button class="settings-step-btn" data-settings-action="caption-font-reset" ${isCaptionDefault ? "disabled" : ""}>Reset</button>
                 </div>
+                ${[
+                    ["title", "Title", captionFontSizes.title],
+                    ["artist", "Artist / singer", captionFontSizes.artist],
+                    ["album", "Album", captionFontSizes.album],
+                ].map(([key, label, px]) => `
+                    <div class="settings-summary">
+                        <span class="browse-dropdown-meta">${label}</span>
+                        <div class="settings-stepper">
+                            <button class="settings-step-btn" data-settings-action="caption-font-down" data-line="${key}" ${px <= 10 ? "disabled" : ""}>-</button>
+                            <span class="browse-dropdown-meta" style="min-width:44px;text-align:center;">${px} px</span>
+                            <button class="settings-step-btn" data-settings-action="caption-font-up" data-line="${key}" ${px >= 80 ? "disabled" : ""}>+</button>
+                        </div>
+                    </div>
+                `).join("")}
             </div>
         </div>
         <div class="browse-dropdown-section">
@@ -5676,55 +5727,56 @@ function ensureTextureAtIndex(index) {
 function fitInfoPanelTypography(coverWidthPx, availableHeightPx) {
     const safeWidth = Math.max(120, coverWidthPx || 0);
     const safeHeight = Math.max(10, Math.floor(availableHeightPx || 0));
-    const fontScale = albumInfoFontScale;
-    const showAlbum = !elements.trackAlbum.hidden;
-    const compactMode = safeHeight < 26;
-    const tinyMode = safeHeight < 18;
-    let lineHeight = tinyMode ? 0.98 : compactMode ? 1.04 : 1.15;
-    const minTitleSize = tinyMode ? 11 : 12;
-    const minArtistSize = tinyMode ? 9 : 10;
-    const minGap = tinyMode ? 0 : 1;
+    const fullscreenActive = Boolean(getFullscreenElement()) || state.playerFullscreen;
+    const scaleFactor = fullscreenActive ? 1.08 : 1;
+    let lineHeight = 1.15;
+    let titleSize = clamp(Math.round(captionFontSizes.title * scaleFactor), 10, 80);
+    let artistSize = clamp(Math.round(captionFontSizes.artist * scaleFactor), 10, 80);
+    let albumLineSize = clamp(Math.round(captionFontSizes.album * scaleFactor), 10, 80);
+    const basePadX = clamp(Math.round(safeWidth * 0.02), 4, 12);
+    const actionsInset =
+        elements.infoPanel.classList.contains("has-actions") &&
+        elements.infoPanel.classList.contains("actions-inset");
+    const actionSizePx = Number.parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue("--info-action-size")
+    ) || 34;
+    const padX = actionsInset ? Math.max(basePadX, Math.ceil(actionSizePx) + 6) : basePadX;
+    const padTop = 0;
+    let gap = clamp(Math.round(titleSize * 0.06), 1, 5);
 
-    // Title size is driven here, not by the CSS fallback. Keep it a bit tighter
-    // so the song title doesn't visually overpower the album line.
-    let titleSize = clamp(Math.round(safeWidth * 0.115 * fontScale), minTitleSize, 54);
-    let artistSize = clamp(Math.round(safeWidth * 0.07 * fontScale), minArtistSize, 34);
-    artistSize = Math.min(artistSize, Math.max(minArtistSize, Math.round(titleSize * 0.74)));
-    const padX = clamp(Math.round(safeWidth * 0.02), 4, 12);
-    const padTop = tinyMode ? 0 : clamp(Math.round(safeHeight * 0.01), 0, 2);
-    let gap = tinyMode ? 0 : clamp(Math.round(titleSize * 0.08), 1, 4);
+    // Always budget all 3 lines (title + artist + album) like PiTunes-Native so
+    // starting playback never shifts the cover row or resizes the caption text.
+    const contentHeight = () =>
+        Math.ceil(titleSize * lineHeight) +
+        Math.ceil(artistSize * lineHeight) +
+        Math.ceil(albumLineSize * lineHeight) +
+        gap * 2 +
+        padTop;
 
-    const albumSize = () => Math.max(8, Math.round(artistSize * 0.84));
-    const contentHeight = () => Math.ceil(titleSize * lineHeight) + Math.ceil(artistSize * lineHeight) + gap + padTop
-        + (showAlbum ? Math.ceil(albumSize() * lineHeight) + gap : 0);
-
-    for (let step = 0; step < 40 && contentHeight() > safeHeight; step += 1) {
-        let changed = false;
-        if (titleSize > minTitleSize) {
-            titleSize -= 1;
-            changed = true;
-        }
-        if (artistSize > minArtistSize && contentHeight() > safeHeight) {
-            artistSize -= 1;
-            changed = true;
-        }
-        if (gap > minGap && contentHeight() > safeHeight) {
-            gap -= 1;
-            changed = true;
-        }
-        if (!changed && lineHeight > 0.94 && contentHeight() > safeHeight) {
-            lineHeight = Math.max(0.94, lineHeight - 0.02);
-            changed = true;
-        }
-        if (!changed) {
-            break;
+    if (!fullscreenActive && availableHeightPx != null && contentHeight() > safeHeight) {
+        const ratio = safeHeight / contentHeight();
+        titleSize = Math.max(8, Math.floor(titleSize * ratio));
+        artistSize = Math.max(8, Math.floor(artistSize * ratio));
+        albumLineSize = Math.max(8, Math.floor(albumLineSize * ratio));
+        gap = Math.max(0, Math.floor(gap * ratio));
+        for (let step = 0; step < 32 && contentHeight() > safeHeight; step += 1) {
+            let changed = false;
+            if (titleSize > 8 && contentHeight() > safeHeight) { titleSize -= 1; changed = true; }
+            if (artistSize > 8 && contentHeight() > safeHeight) { artistSize -= 1; changed = true; }
+            if (albumLineSize > 8 && contentHeight() > safeHeight) { albumLineSize -= 1; changed = true; }
+            if (gap > 0 && contentHeight() > safeHeight) { gap -= 1; changed = true; }
+            if (!changed && lineHeight > 0.96 && contentHeight() > safeHeight) {
+                lineHeight = Math.max(0.96, Number((lineHeight - 0.03).toFixed(2)));
+                changed = true;
+            }
+            if (!changed) break;
         }
     }
 
     const panelStyle = elements.infoPanel.style;
     panelStyle.setProperty("--info-title-size", `${titleSize}px`);
     panelStyle.setProperty("--info-artist-size", `${artistSize}px`);
-    panelStyle.setProperty("--info-album-size", `${albumSize()}px`);
+    panelStyle.setProperty("--info-album-size", `${albumLineSize}px`);
     panelStyle.setProperty("--info-gap", `${gap}px`);
     panelStyle.padding = `${padTop}px ${padX}px 0`;
     elements.trackTitle.style.lineHeight = String(lineHeight);
@@ -5734,6 +5786,7 @@ function fitInfoPanelTypography(coverWidthPx, availableHeightPx) {
     return {
         titleSize,
         artistSize,
+        albumSize: albumLineSize,
         height: contentHeight(),
     };
 }
@@ -5952,7 +6005,7 @@ function fitDrawerTypography(drawerWidthPx, drawerHeightPx) {
     elements.container.style.setProperty("--drawer-cell-pad-x", `${Math.round(mix(3, 8))}px`);
     elements.container.style.setProperty("--drawer-col-nr-width", `${Math.round(mix(16, 30))}px`);
     elements.container.style.setProperty("--drawer-col-duration-width", `${Math.round(mix(28, 52))}px`);
-    elements.container.style.setProperty("--drawer-col-actions-width", `${Math.round(mix(22, 42))}px`);
+    elements.container.style.setProperty("--drawer-col-actions-width", `${Math.round(mix(56, 84))}px`);
     elements.container.style.setProperty("--drawer-title-min-width", `${Math.round(mix(72, 156))}px`);
     elements.container.style.setProperty("--drawer-meta-size", `${mix(9.5, 13).toFixed(1)}px`);
     elements.container.style.setProperty("--drawer-row-title-size", `${mix(9.5, 14).toFixed(1)}px`);
@@ -5997,6 +6050,29 @@ function positionInfoPanel() {
     fitControlsLayout();
     applyAlbumInfoLayoutPreference();
 
+    const containerRect = elements.container.getBoundingClientRect();
+    const containerWidth = elements.container.clientWidth || window.innerWidth || 0;
+    const containerHeight = elements.container.clientHeight || window.innerHeight || 0;
+    const isPortraitMobile = Boolean(containerWidth <= 767 && containerHeight > containerWidth);
+    const fullscreenActive = Boolean(getFullscreenElement()) || state.playerFullscreen;
+    const controlsTop = getControlsSurfaceTop();
+    const controlsTopLocal = controlsTop - containerRect.top;
+    const infoPanelGap = 6;
+    const infoBottomMargin = 2;
+    const captionBudget = Math.max(35, Math.floor(controlsTopLocal * 0.34));
+    const rawGap = clamp(Math.round(captionFontSizes.title * 0.06), 1, 5);
+    const rawCaptionHeight =
+        Math.ceil(captionFontSizes.title * 1.15) +
+        Math.ceil(captionFontSizes.artist * 1.15) +
+        Math.ceil(captionFontSizes.album * 1.15) +
+        rawGap * 2;
+    const targetCaptionHeight = Math.min(rawCaptionHeight, captionBudget);
+
+    // Match PiTunes-Native: shrinking the caption font increases the vertical cover
+    // height (keeping the top seek strip pinned near the top), and growing the font
+    // scales the cover down cleanly to make room for the 3-line caption band.
+    setCaptionReserveHeight(fullscreenActive ? null : targetCaptionHeight + infoPanelGap + infoBottomMargin);
+
     const coverMetrics = getCenterCoverMetrics();
     if (Math.abs(coverMetrics.offsetY - coverMetrics.defaultOffsetY) > 0.01) {
         setNaviGlassPlayerOffsetY(coverMetrics.defaultOffsetY);
@@ -6024,11 +6100,19 @@ function positionInfoPanel() {
         return;
     }
 
-    const containerRect = elements.container.getBoundingClientRect();
-    const controlsTop = getControlsSurfaceTop();
-    const controlsTopLocal = controlsTop - containerRect.top;
     let coverWidthPx = 0;
     let coverHeightPx = 0;
+
+    const getPlaybackGapPx = (heightPx) => (
+        isPortraitMobile
+            ? clamp(Math.round(heightPx * 0.035), 10, 18)
+            : clamp(Math.round(heightPx * 0.015), 2, 6)
+    );
+
+    const getDesiredTopMarginPx = (heightPx) => Math.max(
+        getStandalonePlaybackMinTop(),
+        isPortraitMobile ? 16 : clamp(Math.round(heightPx * 0.015), 4, 10)
+    );
 
     const syncCoverChrome = () => {
         coverWidthPx = Math.min(
@@ -6046,15 +6130,20 @@ function positionInfoPanel() {
         elements.searchPanel.style.width = `${coverWidthPx}px`;
         elements.searchPanel.style.maxWidth = `${coverWidthPx}px`;
 
-        const playbackGap = clamp(Math.round(coverHeightPx * 0.015), 2, 6);
+        const playbackGap = getPlaybackGapPx(coverHeightPx);
         const playbackHeightPx = Math.max(
             0,
             Math.round(elements.playbackStrip.getBoundingClientRect().height || elements.playbackStrip.offsetHeight || 0)
         );
-        const playbackTop = Math.max(
-            getStandalonePlaybackMinTop(),
+        let playbackTop = Math.max(
+            getDesiredTopMarginPx(coverHeightPx),
             Math.round(coverBounds.top - playbackHeightPx - playbackGap)
         );
+        // Never allow the top playback strip to overlap the center album cover
+        const maxNonOverlappingTop = Math.round(coverBounds.top - playbackHeightPx - Math.min(playbackGap, 6));
+        if (playbackTop > maxNonOverlappingTop) {
+            playbackTop = Math.max(4, maxNonOverlappingTop);
+        }
         elements.playbackStrip.style.top = `${playbackTop}px`;
         elements.infoPanel.style.bottom = "auto";
         elements.infoPanel.style.width = `${coverWidthPx}px`;
@@ -6064,73 +6153,57 @@ function positionInfoPanel() {
 
     let playbackTop = syncCoverChrome();
 
-    // Iteratively shift naviglassplayer upward so the playback strip sits near the top
-    const desiredTopMargin = Math.max(
-        getStandalonePlaybackMinTop(),
-        clamp(Math.round(coverHeightPx * 0.015), 4, 10)
-    );
-    for (let pass = 0; pass < 3; pass++) {
-        const excess = playbackTop - desiredTopMargin;
-        if (excess <= 3) break;
-        const curOffset = getCenterCoverMetrics().offsetY;
-        const probe = 10;
-        const y1 = worldToScreenY(curOffset);
-        const y2 = worldToScreenY(curOffset + probe);
-        if (y1 == null || y2 == null || Math.abs(y1 - y2) < 0.1) break;
-        const pxPerUnit = Math.abs(y1 - y2) / probe;
-        const worldShift = excess / pxPerUnit;
-        if (!setNaviGlassPlayerOffsetY(curOffset + worldShift)) break;
-        projectedBounds = getProjectedCenterCoverBounds();
-        measuredBounds = getActiveCoverBounds();
-        coverBounds = projectedBounds || measuredBounds || coverBounds;
-        playbackTop = syncCoverChrome();
-    }
-
-    // On very short viewports, preserve a minimum readable band for the
-    // album-info panel by lifting the whole cover block a little more
-    // instead of shrinking the text into illegibility.
-    const viewportHeight = window.innerHeight || document.documentElement.clientHeight || 480;
     const showAlbum = !elements.trackAlbum.hidden;
-    const minReadableInfoHeight = clamp(Math.round(viewportHeight * 0.065), 21, 30) + (showAlbum ? 11 : 0);
-    for (let pass = 0; pass < 2; pass += 1) {
-        const infoPanelGap = clamp(Math.round(coverHeightPx * 0.006), 1, 3);
-        const infoBottomMargin = clamp(Math.round(coverHeightPx * 0.012), 2, 6);
-        const minInfoTop = Math.round(coverBounds.bottom + infoPanelGap);
-        const availableInfoHeight = Math.max(
+
+    if (!fullscreenActive) {
+        const desiredTopMargin = getDesiredTopMarginPx(coverHeightPx);
+        const playbackGap = getPlaybackGapPx(coverHeightPx);
+        const playbackHeightPx = Math.max(
             0,
-            Math.floor(controlsTopLocal - minInfoTop - infoBottomMargin)
+            Math.round(elements.playbackStrip.getBoundingClientRect().height || elements.playbackStrip.offsetHeight || 0)
         );
-        const shortage = minReadableInfoHeight - availableInfoHeight;
-        const maxExtraLift = Math.max(0, playbackTop - 1);
-        if (shortage <= 0 || maxExtraLift <= 0.5) {
-            break;
+        const minCoverTop = desiredTopMargin + playbackHeightPx + playbackGap;
+        const maxCoverBottom = controlsTopLocal - infoBottomMargin - targetCaptionHeight - infoPanelGap;
+
+        for (let pass = 0; pass < 3; pass += 1) {
+            const freeVertical = (maxCoverBottom - coverHeightPx) - minCoverTop;
+            // On desktop/landscape, keep the top seek strip pinned near the top so
+            // reducing font size grows cover height instead of adding dead top space.
+            // On portrait mobile (width-capped cover), center the cover nicely below the strip.
+            const extraTopOffset = isPortraitMobile && freeVertical > 0
+                ? Math.round(freeVertical * 0.42)
+                : 0;
+            const targetCoverTop = minCoverTop + extraTopOffset;
+            const targetCoverBottom = targetCoverTop + coverHeightPx;
+            const deltaPx = coverBounds.bottom - targetCoverBottom;
+            if (Math.abs(deltaPx) <= 1.5) break;
+            const curOffset = getCenterCoverMetrics().offsetY;
+            const probe = 0.1;
+            const y1 = worldToScreenY(curOffset);
+            const y2 = worldToScreenY(curOffset + probe);
+            if (y1 == null || y2 == null || Math.abs(y1 - y2) < 0.01) break;
+            // world +Y moves screen Y upward (smaller screenY)
+            const pxPerUnit = (y1 - y2) / probe;
+            if (Math.abs(pxPerUnit) < 0.01) break;
+            const worldShift = deltaPx / pxPerUnit;
+            if (!setNaviGlassPlayerOffsetY(curOffset + worldShift)) break;
+            projectedBounds = getProjectedCenterCoverBounds();
+            measuredBounds = getActiveCoverBounds();
+            coverBounds = projectedBounds || measuredBounds || coverBounds;
+            playbackTop = syncCoverChrome();
         }
-        const liftPx = Math.min(shortage, maxExtraLift);
-        const curOffset = getCenterCoverMetrics().offsetY;
-        const probe = 10;
-        const y1 = worldToScreenY(curOffset);
-        const y2 = worldToScreenY(curOffset + probe);
-        if (y1 == null || y2 == null || Math.abs(y1 - y2) < 0.1) {
-            break;
-        }
-        const pxPerUnit = Math.abs(y1 - y2) / probe;
-        const worldShift = liftPx / pxPerUnit;
-        if (!setNaviGlassPlayerOffsetY(curOffset + worldShift)) {
-            break;
-        }
-        projectedBounds = getProjectedCenterCoverBounds();
-        measuredBounds = getActiveCoverBounds();
-        coverBounds = projectedBounds || measuredBounds || coverBounds;
-        playbackTop = syncCoverChrome();
     }
 
-    const infoPanelGap = clamp(Math.round(coverHeightPx * 0.006), 1, 3);
-    const infoBottomMargin = clamp(Math.round(coverHeightPx * 0.012), 2, 6);
+    const actionSizePx = Number.parseFloat(
+        getComputedStyle(document.documentElement).getPropertyValue("--info-action-size")
+    ) || 34;
+    const rightMarginOutsideCover = (containerWidth - coverWidthPx) / 2;
+    const shouldInsetActions = rightMarginOutsideCover < actionSizePx + 12;
+    elements.infoPanel.classList.toggle("actions-inset", shouldInsetActions);
+
     const minInfoTop = Math.round(coverBounds.bottom + infoPanelGap);
-    const fullscreenActive = Boolean(getFullscreenElement()) || state.playerFullscreen;
-    const containerHeight = elements.container.clientHeight || window.innerHeight || 0;
     const availableInfoHeight = Math.max(
-        0,
+        24,
         Math.floor((fullscreenActive ? containerHeight : controlsTopLocal) - minInfoTop - infoBottomMargin)
     );
 
@@ -6139,6 +6212,11 @@ function positionInfoPanel() {
     } else {
         elements.infoPanel.style.display = "";
         const infoLayout = fitInfoPanelTypography(coverWidthPx, availableInfoHeight);
+        // Reserve full 3-line height for positioning so line 1 & line 2 stay rock-steady when line 3 appears
+        const renderedInfoHeight = Math.max(
+            infoLayout.height,
+            Math.ceil(elements.infoPanel.getBoundingClientRect().height || 0)
+        );
         const isPortraitTouchLayout = Boolean(
             window.matchMedia?.("(hover: none) and (pointer: coarse) and (max-width: 767px) and (orientation: portrait)")?.matches
         );
@@ -6149,33 +6227,29 @@ function positionInfoPanel() {
             window.matchMedia?.("(hover: none) and (pointer: coarse) and (max-width: 932px) and (orientation: landscape)")?.matches
         );
         const maxVisibleInfoTop = Math.max(
-            0,
-            Math.floor(containerHeight - infoLayout.height - infoBottomMargin)
+            minInfoTop,
+            Math.floor(containerHeight - renderedInfoHeight - infoBottomMargin)
         );
         let infoTop;
         if (fullscreenActive) {
             const nearCoverGap = clamp(Math.round(coverHeightPx * 0.018), 4, 14);
             infoTop = Math.min(minInfoTop + nearCoverGap, maxVisibleInfoTop);
         } else if (isPortraitTouchLayout || isTabletPortraitTouchLayout || isLandscapeTouchLayout) {
-            const nearCoverGap = clamp(Math.round(coverHeightPx * 0.01), 2, 5);
-            const nearCoverTop = Math.round(coverBounds.bottom + nearCoverGap);
             const maxInfoTop = Math.max(
                 minInfoTop,
-                Math.floor(controlsTopLocal - infoBottomMargin - infoLayout.height)
+                Math.floor(controlsTopLocal - infoBottomMargin - renderedInfoHeight)
             );
-            infoTop = Math.min(maxInfoTop, Math.max(minInfoTop, nearCoverTop));
+            infoTop = Math.min(maxInfoTop, minInfoTop);
         } else {
-            const desiredBottomGap = clamp(Math.round(coverHeightPx * 0.012), 4, 8);
-            const preferredInfoTop = Math.floor(
-                controlsTopLocal -
-                infoBottomMargin -
-                infoLayout.height -
-                desiredBottomGap
+            const maxInfoTop = Math.max(
+                minInfoTop,
+                Math.floor(controlsTopLocal - infoBottomMargin - renderedInfoHeight)
             );
-            infoTop = Math.max(minInfoTop, preferredInfoTop);
+            const centeredOffset = Math.max(0, Math.min(12, Math.floor((maxInfoTop - minInfoTop) * 0.6)));
+            infoTop = Math.min(maxInfoTop, minInfoTop + centeredOffset);
         }
-        if (showAlbum && !fullscreenActive) {
-            infoTop = Math.min(infoTop, Math.floor(controlsTopLocal - infoBottomMargin - infoLayout.height));
+        if (!fullscreenActive) {
+            infoTop = Math.min(infoTop, Math.floor(controlsTopLocal - infoBottomMargin - renderedInfoHeight));
         }
         elements.infoPanel.style.top = `${Math.max(0, infoTop)}px`;
     }
@@ -6433,11 +6507,18 @@ function renderSongsDrawer() {
                     </td>
                     <td class="song-row-duration">${track?.duration ? formatClock(track.duration) : "--:--"}</td>
                     <td class="song-row-actions ${menuOpen ? "is-menu-open" : ""}">
-                        <button class="song-menu-btn" data-action="toggle-song-menu" data-index="${rowIndex}" aria-label="Song actions">
-                            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-                                <path fill="currentColor" d="M12 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"/>
-                            </svg>
-                        </button>
+                        <div class="song-row-actions-inner">
+                            <button class="song-fav-btn ${track?.starred ? "is-active" : ""}" data-action="toggle-favourite" data-index="${rowIndex}" aria-label="${track?.starred ? "Remove song favourite" : "Favourite song"}" aria-pressed="${track?.starred ? "true" : "false"}" title="${track?.starred ? "Remove song favourite" : "Favourite song"}">
+                                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                                    <path fill="currentColor" d="${track?.starred ? HEART_ICON_FILLED_PATH : HEART_ICON_OUTLINE_PATH}"/>
+                                </svg>
+                            </button>
+                            <button class="song-menu-btn" data-action="toggle-song-menu" data-index="${rowIndex}" aria-label="Song actions">
+                                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                                    <path fill="currentColor" d="M12 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"/>
+                                </svg>
+                            </button>
+                        </div>
                         ${
                             menuOpen
                                 ? menuHtml
@@ -6523,6 +6604,26 @@ function buildSongInfoRows(track, index) {
             .join("");
     }
 
+    const fileExt = String(track?.suffix || (track?.file ? String(track.file).split(".").pop() : "") || "").trim().replace(/^\./, "").toUpperCase();
+    const codecMap = {
+        WAV: "PCM",
+        WAVE: "PCM",
+        AIFF: "PCM",
+        AIF: "PCM",
+        FLAC: "FLAC",
+        MP3: "MPEG-1 Layer 3",
+        M4A: "AAC",
+        AAC: "AAC",
+        ALAC: "ALAC",
+        OGG: "Vorbis",
+        OPUS: "Opus",
+    };
+    const rawCodec = String(track?.codec || "").trim();
+    const codecDisplay = (rawCodec && !/^audio\//i.test(rawCodec))
+        ? rawCodec
+        : (codecMap[fileExt] || fileExt || "Unknown");
+    const playCount = Number.isFinite(Number(track?.playCount)) ? Number(track.playCount) : 0;
+
     const rows = [
         ["Nr", index + 1],
         ["Title", track?.title || "Unknown Title"],
@@ -6534,9 +6635,11 @@ function buildSongInfoRows(track, index) {
             ? `${track.composer}${track.composerSource === "albumArtist" ? " (Album Artist)" : ""}` : "Unknown"],
         ["Album", track?.album || "Unknown Album"],
         ["Duration", track?.duration ? formatClock(track.duration) : "Unknown"],
-        ["Codec", track?.suffix ? String(track.suffix).toUpperCase() : "Unknown"],
+        ["Genres", track?.genre || "Unknown"],
+        ["File", fileExt || "Unknown"],
+        ["Codec", codecDisplay],
         ["Bitrate", track?.bitRate ? formatBitrate(track.bitRate) : "Unknown"],
-        ["Genre", track?.genre || "Unknown"],
+        ["Play count", String(playCount)],
         ["Date", track?.year || "Unknown"],
         ["Path", track?.file || "Unavailable"],
     ];
@@ -7670,9 +7773,16 @@ function animateBrowseBackToTrack(track) {
     if (targetIndex < 0) {
         return;
     }
-    state.pendingBrowseIndex = null;
+    state.browseIndex = targetIndex;
+    state.pendingBrowseIndex = targetIndex;
+    state.activeEntryKey = browseEntries[targetIndex]?.key || null;
+    state.activeInfoMenuMode = "closed";
+    updateBrowseSummary();
     ensureTextures(targetIndex);
     navigateTo(targetIndex);
+    if (state.drawerOpen) {
+        ensureDrawerContext();
+    }
 }
 
 function updateNowPlayingMeta(track) {
@@ -9708,6 +9818,27 @@ function setupInput() {
             return;
         }
         const action = option.dataset.settingsAction;
+        if (action === "caption-font-down" || action === "caption-font-up") {
+            const line = option.dataset.line;
+            if (["title", "artist", "album"].includes(line)) {
+                const delta = action === "caption-font-up" ? 2 : -2;
+                captionFontSizes = {
+                    ...captionFontSizes,
+                    [line]: clampNumber((Number(captionFontSizes[line]) || 25) + delta, 10, 80),
+                };
+                window.localStorage.setItem("naviglassplayer-caption-font-sizes", JSON.stringify(captionFontSizes));
+                renderBrowseMenus();
+                positionInfoPanel();
+            }
+            return;
+        }
+        if (action === "caption-font-reset") {
+            captionFontSizes = { ...DEFAULT_CAPTION_FONT_SIZES };
+            window.localStorage.removeItem("naviglassplayer-caption-font-sizes");
+            renderBrowseMenus();
+            positionInfoPanel();
+            return;
+        }
         if (action === "font-down") {
             albumInfoFontScale = clampNumber(albumInfoFontScale - 0.1, MIN_FONT_SCALE, MAX_FONT_SCALE);
             saveSettings();

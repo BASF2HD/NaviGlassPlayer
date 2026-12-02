@@ -30,6 +30,7 @@ let engine = null;
 let currentLayout = null;
 let defaultYOffsetWorld = 0.0;
 let yOffsetDeltaWorld = 0.0;
+let captionReserveHeightPx = null;
 
 let slideCards = new Map();
 let albumTextures = [];
@@ -230,6 +231,31 @@ export function getCenterCoverMetrics() {
         offsetY: currentLayout.centerYWorld + yOffsetDeltaWorld,
         defaultOffsetY: currentLayout.centerYWorld + defaultYOffsetWorld,
     };
+}
+
+export function setCaptionReserveHeight(reservePx) {
+    const normalized = Number.isFinite(reservePx) && reservePx >= 0 ? Math.round(reservePx) : null;
+    if (captionReserveHeightPx === normalized) {
+        return false;
+    }
+    captionReserveHeightPx = normalized;
+    if (!_container || !camera || !webglRenderer || !engine) {
+        return true;
+    }
+
+    const width = _container.clientWidth || 1;
+    const height = _container.clientHeight || 1;
+    currentLayout = _computeLayoutForViewport(width, height);
+    yOffsetDeltaWorld = defaultYOffsetWorld;
+    _applyCamera(currentLayout);
+
+    engine.setLayout(currentLayout, { immediate: !engine.animating });
+    if (albumTextures.length && engine.selectedIndex >= 0) {
+        _syncSlidesFromEngine({ pruneAllOutside: !engine.animating });
+    }
+    _renderScene();
+    _updateCoverBounds();
+    return true;
 }
 
 export function setNaviGlassPlayerOffsetY(nextOffsetY) {
@@ -493,27 +519,35 @@ function _computeLayoutForViewport(width, height) {
         const controlsEl = document.getElementById("controls");
         if (controlsEl) {
             const rect = controlsEl.getBoundingClientRect();
-            if (rect.height > 0 && rect.top < (_container?.getBoundingClientRect().bottom ?? safeH)) {
-                controlsOverlayH = Math.round(rect.height);
+            const containerBottom = _container?.getBoundingClientRect().bottom ?? safeH;
+            if (rect.height > 0 && rect.top < containerBottom) {
+                controlsOverlayH = Math.round(containerBottom - rect.top);
             }
         }
     }
 
     const topClearancePx = _measureTopPlaybackClearancePx(safeH);
 
-    // Reserve top playback strip + bottom controls/info chrome so center cover, reflection & info panel stay cleanly framed
-    const baseChrome = fullscreen
-        ? Math.min(76, Math.round(safeH * 0.1)) + Math.round(topClearancePx * 0.5)
-        : Math.max(COVERFLOW_CONSTANTS.WINDOWED_CHROME_RESERVE_PX, Math.round(safeH * 0.14)) +
-          controlsOverlayH +
-          Math.round(topClearancePx * 0.65);
-    let availH = Math.max(120, safeH - baseChrome);
-
     // On narrow portrait viewports (W < H), ensure the 1:1 square center cover fits cleanly within 88% of screen width
     const ratio = fullscreen ? 19.0 / 30.0 : 2.0 / 3.0;
     const f = 1.0 / Math.tan((COVERFLOW_CONSTANTS.FOV_Y_DEG * Math.PI) / 360.0);
     const centerZ = 1.0 + (COVERFLOW_CONSTANTS.CENTER_Z_UNITS * COVERFLOW_CONSTANTS.Z_RANGE) / COVERFLOW_CONSTANTS.Z_MAX;
     const projectedWidthPerAvailH = (ratio * f) / centerZ;
+
+    // Reserve top playback strip + bottom controls/info chrome so center cover, reflection & info panel stay cleanly framed
+    let availH;
+    if (!fullscreen && captionReserveHeightPx != null) {
+        const desiredCoverPx = Math.max(100, safeH - topClearancePx - controlsOverlayH - captionReserveHeightPx);
+        availH = Math.max(120, Math.floor(desiredCoverPx / projectedWidthPerAvailH));
+    } else {
+        const baseChrome = fullscreen
+            ? Math.min(76, Math.round(safeH * 0.1)) + Math.round(topClearancePx * 0.5)
+            : Math.max(COVERFLOW_CONSTANTS.WINDOWED_CHROME_RESERVE_PX, Math.round(safeH * 0.14)) +
+              controlsOverlayH +
+              Math.round(topClearancePx * 0.65);
+        availH = Math.max(120, safeH - baseChrome);
+    }
+
     const maxAvailHForWidth = Math.floor((safeW * 0.88) / projectedWidthPerAvailH);
     if (maxAvailHForWidth > 0 && availH > maxAvailHForWidth) {
         availH = Math.max(90, maxAvailHForWidth);
