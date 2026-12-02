@@ -1,59 +1,41 @@
 /* =============================================================
-   renderer.js — Three.js scene management
-   Manages the NaviGlassPlayer Three.js scene while keeping the
-   existing app-facing API.
+   renderer.js — Three.js scene management for NaviGlassPlayer
+   Integrates the validated Apple iTunes 10.7 Cover Flow engine
+   (`coverflow-engine.js`) with Three.js / WebGL while preserving
+   the complete NaviGlassPlayer app-facing API.
    ============================================================= */
 
-import { computeVisibleSideCount } from "./naviglassplayer.js";
+import {
+    COVERFLOW_CONSTANTS,
+    CoverFlowEngine,
+    computeCoverFlowLayout,
+    getThreeCameraParams,
+} from "./coverflow-engine.js";
 
-const PLANE_WIDTH = 304;
-const PLANE_HEIGHT = 304;
-const NAVIGLASSPLAYER_ANGLE = 52 * (Math.PI / 180);
-const STACK_INNER_GAP = 16;
-const STACK_PIVOT_STEP = 76;
-const SLIDE_DEPTH = 268;
-const DEFAULT_NAVIGLASSPLAYER_OFFSET_Y = 24;
-const CAMERA_Z = 890;
-const BASE_FOV = 30;
-const MAX_FOV = 65;
-const CENTER_SCALE = 1.05;
-const MIN_CENTER_SCALE = 0.6;
-const SIDE_SCALE = 0.9;
-const SIDE_SCALE_RATIO = SIDE_SCALE / CENTER_SCALE;
-const PORTRAIT_SIDE_SCALE_BOOST = 1.14;
-const PORTRAIT_SIDE_SCALE_MAX_RATIO = 0.98;
-const PIXEL_WHEEL_SCALE = 0.018;
-const LINE_WHEEL_SCALE = 0.12;
-const PAGE_WHEEL_SCALE = 1.2;
-const MAX_WHEEL_STEP = 1.2;
-const MOVE_DURATION = 0.42;
-const ROTATION_DURATION = 0.28;
-const SCALE_DURATION = 0.32;
-const COVER_WIDTH_SYNC_ROT_EPS = 0.06;
-const COVER_WIDTH_SYNC_X_EPS = 2.5;
 const TEX_SIZE = 512;
-const VIRTUAL_SIDE_BUFFER = 4;
-
-const animationEngine = window.gsap || null;
+const COVER_WIDTH_SYNC_ROT_EPS = 0.06;
+const COVER_WIDTH_SYNC_X_EPS = 0.04;
+const MIN_STACK_OPAQUE_ALPHA = COVERFLOW_CONSTANTS.SIDE_MAX_OPACITY / COVERFLOW_CONSTANTS.NUM_SIDE_COVERS;
 
 let scene = null;
 let camera = null;
 let webglRenderer = null;
-let ambientLight = null;
 let frameId = 0;
+let lastFrameTimeMs = 0;
 let defaultTexture = null;
-let reflectionFadeTexture = null;
-let currentSideCount = 0;
-let currentCenterScale = CENTER_SCALE;
+let sharedQuadGeometry = null;
+let sharedReflectionGeometry = null;
+
+let engine = null;
+let currentLayout = null;
+let defaultYOffsetWorld = 0.0;
+let yOffsetDeltaWorld = 0.0;
+
 let slideCards = new Map();
 let albumTextures = [];
-let currentSlideIndex = -1;
-let targetSlideIndex = -1;
 let coverBounds = null;
-let naviglassplayerOffsetY = DEFAULT_NAVIGLASSPLAYER_OFFSET_Y;
 let _container = null;
 let _onSnap = null;
-let snapTimerId = 0;
 let resizeTimerId = 0;
 
 const textureCache = new Map();
@@ -63,6 +45,10 @@ const coverMetricsCorners = [
     new THREE.Vector3(),
     new THREE.Vector3(),
 ];
+
+/* =============================================================
+   Public App-Facing API (Preserved for app.js)
+   ============================================================= */
 
 export function initScene(container) {
     if (webglRenderer) {
@@ -75,24 +61,25 @@ export function initScene(container) {
 
     const width = container.clientWidth || 1;
     const height = container.clientHeight || 1;
+    currentLayout = _computeLayoutForViewport(width, height);
+    engine = new CoverFlowEngine(currentLayout, 0, 0);
 
-    camera = new THREE.PerspectiveCamera(30, width / height, 1, 5000);
-    camera.position.z = CAMERA_Z;
-    camera.lookAt(new THREE.Vector3(0, 0, 0));
-
-    ambientLight = new THREE.AmbientLight(0xffffff, 1.0);
-    scene.add(ambientLight);
+    const cam = getThreeCameraParams(currentLayout);
+    camera = new THREE.PerspectiveCamera(cam.fov, cam.aspect, cam.near, cam.far);
+    _applyCamera(currentLayout);
 
     webglRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-    webglRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    webglRenderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     webglRenderer.outputEncoding = THREE.sRGBEncoding;
+    webglRenderer.sortObjects = true;
     webglRenderer.domElement.style.cursor = "grab";
     webglRenderer.domElement.style.touchAction = "none";
     container.appendChild(webglRenderer.domElement);
 
+    // Shared unit quads reused across every cover and reflection (zero per-slide geometry allocations)
+    sharedQuadGeometry = new THREE.PlaneGeometry(1, 1);
+    sharedReflectionGeometry = _createSharedReflectionGeometry();
     defaultTexture = _createFallbackTexture();
-    reflectionFadeTexture = _createReflectionFadeTexture();
-    currentSideCount = computeVisibleSideCount(width);
 
     const scheduleResize = () => {
         if (resizeTimerId) {
@@ -101,46 +88,56 @@ export function initScene(container) {
         resizeTimerId = window.setTimeout(() => {
             resizeTimerId = 0;
             _handleResize(container);
-        }, 120);
+        }, 80);
     };
     window.addEventListener("resize", scheduleResize);
     window.addEventListener("orientationchange", scheduleResize);
+    document.addEventListener("fullscreenchange", scheduleResize);
+    document.addEventListener("webkitfullscreenchange", scheduleResize);
+
     _handleResize(container);
-    _tick();
 }
 
 export function setAlbumData(textures) {
     const previousLength = albumTextures.length;
     albumTextures = Array.isArray(textures) ? textures : [];
 
-    if (!webglRenderer) {
+    if (!webglRenderer || !engine) {
         return;
     }
 
     if (!albumTextures.length) {
+        _stopLoop();
         _destroySlides();
-        currentSlideIndex = -1;
-        targetSlideIndex = -1;
+        engine.setAlbumCount(0);
         coverBounds = null;
+        _renderScene();
         return;
     }
 
     if (previousLength !== albumTextures.length) {
         const anchorIndex =
-            targetSlideIndex >= 0
-                ? _clamp(targetSlideIndex, 0, Math.max(0, albumTextures.length - 1))
-                : _clamp(currentSlideIndex >= 0 ? currentSlideIndex : 0, 0, Math.max(0, albumTextures.length - 1));
-        _syncSlideWindow(anchorIndex, { layoutCenter: anchorIndex, immediate: true });
-        for (const [index, slide] of _orderedSlideEntries()) {
+            engine.selectedIndex >= 0
+                ? _clamp(engine.selectedIndex, 0, Math.max(0, albumTextures.length - 1))
+                : 0;
+        _stopLoop();
+        engine.setAlbumCount(albumTextures.length, anchorIndex);
+        _syncSlidesFromEngine({ pruneAllOutside: true });
+        for (const [index, slide] of slideCards.entries()) {
             slide.applyTexture(albumTextures[index] || defaultTexture);
         }
-        jumpTo(anchorIndex);
+        _renderScene();
+        _updateCoverBounds();
+        if (_onSnap) {
+            _onSnap(engine.selectedIndex);
+        }
         return;
     }
 
-    for (const [index, slide] of _orderedSlideEntries()) {
+    for (const [index, slide] of slideCards.entries()) {
         slide.applyTexture(albumTextures[index] || defaultTexture);
     }
+    _renderScene();
 }
 
 export function setTextureAtIndex(index, texture) {
@@ -152,24 +149,57 @@ export function setTextureAtIndex(index, texture) {
     const slide = slideCards.get(index);
     if (slide) {
         slide.applyTexture(nextTexture);
+        if (!engine?.animating) {
+            _renderScene();
+        }
     }
 }
 
 export function navigateTo(index) {
-    if (!albumTextures.length) {
+    if (!albumTextures.length || !engine) {
         return;
     }
-    _moveSlide(index);
+    const prevSelected = engine.selectedIndex;
+    const clamped = engine.setTarget(index);
+    if (clamped < 0) {
+        return;
+    }
+
+    if (!engine.animating) {
+        _syncSlidesFromEngine({ pruneAllOutside: true });
+        _renderScene();
+        _updateCoverBounds();
+        if (prevSelected !== clamped && _onSnap) {
+            _onSnap(clamped);
+        }
+        return;
+    }
+
+    _syncSlidesFromEngine({ pruneAllOutside: false });
+    _startLoop();
 }
 
 export function jumpTo(index) {
-    if (!albumTextures.length) {
+    if (!albumTextures.length || !engine) {
         return;
     }
-    _moveSlide(index, { force: true, immediate: true });
+    _stopLoop();
+    const clamped = engine.jumpTo(index);
+    _syncSlidesFromEngine({ pruneAllOutside: true });
+    _renderScene();
+    _updateCoverBounds();
+    if (_onSnap && clamped >= 0) {
+        _onSnap(clamped);
+    }
 }
 
 export function renderOnce() {
+    if (!webglRenderer || !scene || !camera) {
+        return;
+    }
+    if (engine && albumTextures.length) {
+        _syncSlidesFromEngine({ pruneAllOutside: !engine.animating });
+    }
     _renderScene();
     _updateCoverBounds();
 }
@@ -179,51 +209,60 @@ export function onSnap(fn) {
 }
 
 export function getTargetIndex() {
-    return targetSlideIndex >= 0 ? targetSlideIndex : 0;
+    return engine && engine.selectedIndex >= 0 ? engine.selectedIndex : 0;
 }
 
 export function getScrollOffset() {
-    return currentSlideIndex >= 0 ? currentSlideIndex : 0;
+    return engine && engine.selectedIndex >= 0 ? engine.selectedIndex : 0;
 }
 
 export function getSideCount() {
-    return currentSideCount;
+    return COVERFLOW_CONSTANTS.NUM_SIDE_COVERS;
 }
 
 export function getCenterCoverMetrics() {
+    if (!currentLayout) {
+        return { width: 0, height: 0, offsetY: 0, defaultOffsetY: 0 };
+    }
     return {
-        width: PLANE_WIDTH * currentCenterScale,
-        height: PLANE_HEIGHT * currentCenterScale,
-        offsetY: naviglassplayerOffsetY,
-        defaultOffsetY: DEFAULT_NAVIGLASSPLAYER_OFFSET_Y,
+        width: currentLayout.planeW,
+        height: currentLayout.planeH,
+        offsetY: currentLayout.centerYWorld + yOffsetDeltaWorld,
+        defaultOffsetY: currentLayout.centerYWorld + defaultYOffsetWorld,
     };
 }
 
 export function setNaviGlassPlayerOffsetY(nextOffsetY) {
-    if (!Number.isFinite(nextOffsetY)) {
+    if (!Number.isFinite(nextOffsetY) || !currentLayout) {
+        return false;
+    }
+    const defaultY = currentLayout.centerYWorld + defaultYOffsetWorld;
+    // Allow app.js layout positioning to keep playback strip / album info clear without distorting perspective
+    const clampedOffsetY = _clamp(nextOffsetY, defaultY - 0.35, defaultY + 0.45);
+    const nextDelta = clampedOffsetY - currentLayout.centerYWorld;
+    if (Math.abs(nextDelta - yOffsetDeltaWorld) < 1e-4) {
         return false;
     }
 
-    const clampedOffsetY = _clamp(nextOffsetY, DEFAULT_NAVIGLASSPLAYER_OFFSET_Y - 80, DEFAULT_NAVIGLASSPLAYER_OFFSET_Y + 300);
-    if (Math.abs(clampedOffsetY - naviglassplayerOffsetY) < 0.01) {
-        return false;
+    yOffsetDeltaWorld = nextDelta;
+    if (engine && albumTextures.length) {
+        _syncSlidesFromEngine({ pruneAllOutside: !engine.animating });
     }
-
-    naviglassplayerOffsetY = clampedOffsetY;
-    _applyCurrentSlideLayoutImmediate();
+    _renderScene();
+    _updateCoverBounds();
     return true;
 }
 
 export function worldToScreenY(worldY) {
-    if (!camera || !webglRenderer) return null;
-    const vec = new THREE.Vector3(0, worldY, 0);
+    if (!camera || !webglRenderer || !currentLayout) return null;
+    const vec = new THREE.Vector3(currentLayout.cameraEyeX, worldY, -currentLayout.centerZWorld);
     vec.project(camera);
     return (-vec.y * 0.5 + 0.5) * webglRenderer.domElement.clientHeight;
 }
 
 export function worldToScreenX(worldX) {
-    if (!camera || !webglRenderer) return null;
-    const vec = new THREE.Vector3(worldX, 0, 0);
+    if (!camera || !webglRenderer || !currentLayout) return null;
+    const vec = new THREE.Vector3(worldX, currentLayout.centerYWorld + yOffsetDeltaWorld, -currentLayout.centerZWorld);
     vec.project(camera);
     return (vec.x * 0.5 + 0.5) * webglRenderer.domElement.clientWidth;
 }
@@ -275,287 +314,130 @@ export function getDefaultTexture() {
     return defaultTexture;
 }
 
-function _destroySlides() {
-    _clearSnapTimer();
-    for (const slide of slideCards.values()) {
-        _disposeSlide(slide);
-    }
-    slideCards.clear();
-    currentSlideIndex = -1;
+/**
+ * Diagnostic snapshot for automated browser validation tests (read-only).
+ */
+export function getCoverFlowDebugState() {
+    return {
+        animating: Boolean(engine?.animating),
+        idleLoopStopped: frameId === 0,
+        selectedIndex: engine ? engine.selectedIndex : -1,
+        albumCount: albumTextures.length,
+        activeSlideMeshCount: slideCards.size,
+        layout: currentLayout ? { ...currentLayout } : null,
+        yOffsetDeltaWorld,
+        camera: camera
+            ? {
+                  fov: camera.fov,
+                  aspect: camera.aspect,
+                  near: camera.near,
+                  far: camera.far,
+                  position: [camera.position.x, camera.position.y, camera.position.z],
+              }
+            : null,
+        renderInfo: webglRenderer?.info?.render ? { ...webglRenderer.info.render } : null,
+        coverBounds: coverBounds ? { ...coverBounds } : null,
+    };
 }
 
-function _moveSlide(targetIndex, options = {}) {
-    const nextIndex = _clamp(Math.round(targetIndex), 0, albumTextures.length - 1);
-    if (currentSlideIndex === nextIndex && !options.force) {
+/* =============================================================
+   Internal Animation Loop (Idle Zero-Draw When Settled)
+   ============================================================= */
+
+function _startLoop() {
+    if (frameId || !webglRenderer) {
         return;
     }
-
-    const previousIndex = currentSlideIndex >= 0 ? currentSlideIndex : nextIndex;
-    const halfFront = (PLANE_WIDTH * currentCenterScale) / 2;
-    const ranges = options.immediate
-        ? [_getVirtualRange(nextIndex)]
-        : [_getVirtualRange(previousIndex), _getVirtualRange(nextIndex)];
-    _ensureSlidesForRanges(ranges, previousIndex);
-
-    for (const [index, slide] of _orderedSlideEntries()) {
-        const {
-            targetX,
-            targetY,
-            targetZ,
-            targetRotationY,
-            targetScale,
-            targetPivotOffsetX,
-        } = _getSlideTarget(index, nextIndex, halfFront);
-
-        if (options.immediate || !animationEngine) {
-            if (animationEngine) {
-                animationEngine.killTweensOf(slide.contentRoot.position);
-                animationEngine.killTweensOf(slide.position);
-                animationEngine.killTweensOf(slide.rotation);
-                animationEngine.killTweensOf(slide.scale);
-            }
-            slide.contentRoot.position.x = targetPivotOffsetX;
-            slide.position.set(targetX, targetY, targetZ);
-            slide.rotation.set(0, targetRotationY, 0);
-            slide.scale.set(targetScale, targetScale, targetScale);
-        } else {
-            animationEngine.to(slide.contentRoot.position, {
-                x: targetPivotOffsetX,
-                duration: MOVE_DURATION,
-                ease: "power2.out",
-                overwrite: true,
-            });
-            _tweenTo(slide.position, { x: targetX, y: targetY, z: targetZ }, MOVE_DURATION);
-            _tweenTo(slide.rotation, { y: targetRotationY }, ROTATION_DURATION);
-            _tweenTo(slide.scale, { x: targetScale, y: targetScale, z: targetScale }, SCALE_DURATION);
-        }
-
-        slide.setSelected(index === nextIndex);
-    }
-
-    currentSlideIndex = nextIndex;
-    targetSlideIndex = nextIndex;
-
-    if (options.immediate) {
-        _pruneSlidesToRange(_getVirtualRange(nextIndex));
-        _renderScene();
-        _updateCoverBounds();
-        if (_onSnap) {
-            _onSnap(nextIndex);
-        }
-        return;
-    }
-
-    _clearSnapTimer();
-    snapTimerId = window.setTimeout(() => {
-        snapTimerId = 0;
-        _pruneSlidesToRange(_getVirtualRange(nextIndex));
-        _updateCoverBounds();
-        if (_onSnap) {
-            _onSnap(nextIndex);
-        }
-    }, Math.ceil(Math.max(MOVE_DURATION, ROTATION_DURATION, SCALE_DURATION) * 1000) + 24);
+    lastFrameTimeMs = performance.now();
+    frameId = window.requestAnimationFrame(_tick);
 }
 
-function _applyCurrentSlideLayoutImmediate() {
-    if (!albumTextures.length) {
-        coverBounds = null;
+function _stopLoop() {
+    if (!frameId) {
+        return;
+    }
+    window.cancelAnimationFrame(frameId);
+    frameId = 0;
+}
+
+function _tick(nowMs) {
+    frameId = 0;
+    if (!webglRenderer || !engine) {
         return;
     }
 
-    const activeIndex = _clamp(targetSlideIndex >= 0 ? targetSlideIndex : currentSlideIndex, 0, albumTextures.length - 1);
-    const halfFront = (PLANE_WIDTH * currentCenterScale) / 2;
-    _syncSlideWindow(activeIndex, { layoutCenter: activeIndex, immediate: true });
+    const dtSec = lastFrameTimeMs > 0 ? (nowMs - lastFrameTimeMs) / 1000.0 : COVERFLOW_CONSTANTS.ANIM_TIMER_INTERVAL_SEC;
+    lastFrameTimeMs = nowMs;
 
-    for (const [index, slide] of _orderedSlideEntries()) {
-        const {
-            targetX,
-            targetY,
-            targetZ,
-            targetRotationY,
-            targetScale,
-            targetPivotOffsetX,
-        } = _getSlideTarget(index, activeIndex, halfFront);
-
-        if (animationEngine) {
-            animationEngine.killTweensOf(slide.contentRoot.position);
-            animationEngine.killTweensOf(slide.position);
-            animationEngine.killTweensOf(slide.rotation);
-            animationEngine.killTweensOf(slide.scale);
-        }
-
-        slide.contentRoot.position.x = targetPivotOffsetX;
-        slide.position.set(targetX, targetY, targetZ);
-        slide.rotation.set(0, targetRotationY, 0);
-        slide.scale.set(targetScale, targetScale, targetScale);
-        slide.setSelected(index === activeIndex);
-    }
-
-    currentSlideIndex = activeIndex;
-    targetSlideIndex = activeIndex;
+    const stillMoving = engine.step(dtSec);
+    _syncSlidesFromEngine({ pruneAllOutside: !stillMoving });
     _renderScene();
     _updateCoverBounds();
-}
 
-function _getVirtualRange(centerIndex) {
-    if (!albumTextures.length) {
-        return { lo: 0, hi: -1 };
-    }
-    const center = _clamp(Math.round(centerIndex), 0, albumTextures.length - 1);
-    const radius = Math.max(1, currentSideCount) + VIRTUAL_SIDE_BUFFER;
-    return {
-        lo: Math.max(0, center - radius),
-        hi: Math.min(albumTextures.length - 1, center + radius),
-    };
-}
-
-function _ensureSlidesForRanges(ranges, layoutCenter) {
-    const safeLayoutCenter = _clamp(
-        Math.round(Number.isFinite(layoutCenter) ? layoutCenter : 0),
-        0,
-        Math.max(0, albumTextures.length - 1)
-    );
-    const halfFront = (PLANE_WIDTH * currentCenterScale) / 2;
-
-    for (const range of ranges) {
-        for (let index = range.lo; index <= range.hi; index += 1) {
-            if (!slideCards.has(index)) {
-                const slide = new SlideCard(index, albumTextures[index] || defaultTexture);
-                slideCards.set(index, slide);
-                scene.add(slide);
-                _positionSlideImmediately(slide, index, safeLayoutCenter, halfFront);
-            }
+    if (stillMoving) {
+        frameId = window.requestAnimationFrame(_tick);
+    } else {
+        // Animation settled: zero-draw idle state + notify app.js
+        if (_onSnap && engine.selectedIndex >= 0) {
+            _onSnap(engine.selectedIndex);
         }
     }
 }
 
-function _syncSlideWindow(centerIndex, options = {}) {
-    const range = _getVirtualRange(centerIndex);
-    _ensureSlidesForRanges([range], options.layoutCenter ?? centerIndex);
-    if (options.immediate) {
-        const halfFront = (PLANE_WIDTH * currentCenterScale) / 2;
-        for (const [index, slide] of _orderedSlideEntries()) {
-            if (index >= range.lo && index <= range.hi) {
-                _positionSlideImmediately(slide, index, centerIndex, halfFront);
-                slide.setSelected(index === centerIndex);
-            }
+/* =============================================================
+   Scene Synchronization (Exact Outside-In Painter's Order)
+   ============================================================= */
+
+function _syncSlidesFromEngine({ pruneAllOutside = false } = {}) {
+    if (!scene || !engine || !currentLayout) {
+        return;
+    }
+
+    const ordered = engine.getOrderedVisibleCovers(yOffsetDeltaWorld);
+    const visibleSet = new Set();
+
+    for (let drawIdx = 0; drawIdx < ordered.length; drawIdx += 1) {
+        const { albumIndex, transform } = ordered[drawIdx];
+        visibleSet.add(albumIndex);
+
+        let slide = slideCards.get(albumIndex);
+        if (!slide) {
+            slide = new SlideCard(albumIndex, albumTextures[albumIndex] || defaultTexture);
+            slideCards.set(albumIndex, slide);
+            scene.add(slide);
         }
-    }
-    _pruneSlidesToRange(range);
-}
 
-function _positionSlideImmediately(slide, index, centerIndex, halfFront = (PLANE_WIDTH * currentCenterScale) / 2) {
-    const {
-        targetX,
-        targetY,
-        targetZ,
-        targetRotationY,
-        targetScale,
-        targetPivotOffsetX,
-    } = _getSlideTarget(index, centerIndex, halfFront);
-
-    slide.contentRoot.position.x = targetPivotOffsetX;
-    slide.position.set(targetX, targetY, targetZ);
-    slide.rotation.set(0, targetRotationY, 0);
-    slide.scale.set(targetScale, targetScale, targetScale);
-    slide.setSelected(index === centerIndex);
-}
-
-function _pruneSlidesToRange(range) {
-    for (const [index, slide] of Array.from(slideCards.entries())) {
-        if (index < range.lo || index > range.hi || index >= albumTextures.length) {
-            _disposeSlide(slide);
-            slideCards.delete(index);
-        }
-    }
-}
-
-function _disposeSlide(slide) {
-    if (animationEngine) {
-        animationEngine.killTweensOf(slide.position);
-        animationEngine.killTweensOf(slide.rotation);
-        animationEngine.killTweensOf(slide.scale);
-        animationEngine.killTweensOf(slide.contentRoot.position);
-    }
-    slide.dispose();
-    scene.remove(slide);
-}
-
-function _orderedSlideEntries() {
-    return Array.from(slideCards.entries()).sort(([leftIndex], [rightIndex]) => leftIndex - rightIndex);
-}
-
-function _getSlideTarget(index, nextIndex, halfFront = (PLANE_WIDTH * currentCenterScale) / 2) {
-    let targetX = 0;
-    let targetZ = 0;
-    let targetRotationY = 0;
-    let targetScale = currentCenterScale;
-    let targetPivotOffsetX = 0;
-
-    if (index < nextIndex) {
-        const k = nextIndex - index;
-        targetX = -(halfFront + STACK_INNER_GAP + (k - 1) * STACK_PIVOT_STEP);
-        targetZ = -SLIDE_DEPTH;
-        targetRotationY = NAVIGLASSPLAYER_ANGLE;
-        targetScale = _getSideScale();
-        targetPivotOffsetX = -PLANE_WIDTH / 2;
-    } else if (index > nextIndex) {
-        const k = index - nextIndex;
-        targetX = halfFront + STACK_INNER_GAP + (k - 1) * STACK_PIVOT_STEP;
-        targetZ = -SLIDE_DEPTH;
-        targetRotationY = -NAVIGLASSPLAYER_ANGLE;
-        targetScale = _getSideScale();
-        targetPivotOffsetX = PLANE_WIDTH / 2;
-    }
-
-    return {
-        targetX,
-        targetY: naviglassplayerOffsetY + (PLANE_HEIGHT / 2) * (targetScale - currentCenterScale),
-        targetZ,
-        targetRotationY,
-        targetScale,
-        targetPivotOffsetX,
-    };
-}
-
-function _getSideScale() {
-    const proportionalScale = currentCenterScale * SIDE_SCALE_RATIO;
-    if (_isTouchPortraitLayout()) {
-        return Math.min(
-            SIDE_SCALE,
-            currentCenterScale * PORTRAIT_SIDE_SCALE_MAX_RATIO,
-            proportionalScale * PORTRAIT_SIDE_SCALE_BOOST
+        slide.visible = true;
+        slide.position.set(transform.x, transform.y, transform.z);
+        slide.rotation.set(0, transform.rotY, 0);
+        slide.updateLayoutAndAppearance(
+            transform.planeW,
+            transform.planeH,
+            transform.alpha,
+            drawIdx * 2
         );
     }
-    return Math.min(SIDE_SCALE, proportionalScale);
-}
 
-function _isTouchPortraitLayout() {
-    return Boolean(
-        window.matchMedia?.("(hover: none) and (pointer: coarse) and (orientation: portrait)")?.matches
-    );
-}
-
-function _tweenTo(target, props, duration) {
-    if (!animationEngine) {
-        Object.assign(target, props);
-        return;
+    // Hide or dispose slides outside the visible / active engine set
+    for (const [albumIndex, slide] of Array.from(slideCards.entries())) {
+        if (!visibleSet.has(albumIndex)) {
+            if (pruneAllOutside || !engine.covers.has(albumIndex) || albumIndex >= albumTextures.length) {
+                slide.dispose();
+                scene.remove(slide);
+                slideCards.delete(albumIndex);
+            } else {
+                slide.visible = false;
+            }
+        }
     }
-    animationEngine.to(target, {
-        ...props,
-        duration,
-        ease: "power2.out",
-        overwrite: true,
-    });
 }
 
-function _tick() {
-    if (!webglRenderer) {
-        return;
+function _destroySlides() {
+    for (const slide of slideCards.values()) {
+        slide.dispose();
+        scene.remove(slide);
     }
-    _renderScene();
-    _updateCoverBounds();
-    frameId = requestAnimationFrame(_tick);
+    slideCards.clear();
 }
 
 function _renderScene() {
@@ -565,46 +447,166 @@ function _renderScene() {
     webglRenderer.render(scene, camera);
 }
 
+/* =============================================================
+   Viewport Resize & Camera Helpers
+   ============================================================= */
+
+function _isFullscreenPlayerActive() {
+    return Boolean(
+        document.fullscreenElement ||
+            document.webkitFullscreenElement ||
+            document.body?.classList.contains("is-player-fullscreen")
+    );
+}
+
+function _measureTopPlaybackClearancePx(safeH) {
+    const stripEl = document.getElementById("playback-strip");
+    const measuredH = stripEl ? Math.round(stripEl.getBoundingClientRect().height || stripEl.offsetHeight || 0) : 0;
+    const stripH = measuredH > 0 ? measuredH : Math.round(_clamp(safeH * 0.048, 28, 38));
+    // Top margin (~10px) + strip height (~34px) + clear gap below strip (~10px)
+    return stripH + 20;
+}
+
+function _computeDefaultTopShiftWorld(layout, topClearancePx) {
+    // Compute exact projected top Y of the center cover in pixels at yOffsetDeltaWorld = 0
+    const f = 1.0 / Math.tan((COVERFLOW_CONSTANTS.FOV_Y_DEG * Math.PI) / 360.0);
+    const topYWorld = layout.centerYWorld + layout.planeH * 0.5;
+    const ndcTop = ((topYWorld - layout.cameraEyeY) * f) / layout.centerZWorld;
+    const defaultTopPx = (1.0 - ndcTop) * 0.5 * layout.viewH;
+    const neededDownPx = Math.max(0, topClearancePx - defaultTopPx);
+    if (neededDownPx <= 0.5) {
+        return 0.0;
+    }
+    // Screen pixels per world Y unit at centerZWorld: pxPerUnit = (H / 2) * (f / centerZWorld)
+    const pxPerWorldY = (layout.viewH * 0.5 * f) / layout.centerZWorld;
+    return -(neededDownPx / pxPerWorldY);
+}
+
+function _computeLayoutForViewport(width, height) {
+    const safeW = Math.max(1, width || 1);
+    const safeH = Math.max(1, height || 1);
+    const fullscreen = _isFullscreenPlayerActive();
+
+    // Measure actual overlaid controls chrome inside NaviGlassPlayer (matching iTunes 'cftx' chrome subtraction)
+    let controlsOverlayH = 0;
+    if (!fullscreen) {
+        const controlsEl = document.getElementById("controls");
+        if (controlsEl) {
+            const rect = controlsEl.getBoundingClientRect();
+            if (rect.height > 0 && rect.top < (_container?.getBoundingClientRect().bottom ?? safeH)) {
+                controlsOverlayH = Math.round(rect.height);
+            }
+        }
+    }
+
+    const topClearancePx = _measureTopPlaybackClearancePx(safeH);
+
+    // Reserve top playback strip + bottom controls/info chrome so center cover, reflection & info panel stay cleanly framed
+    const baseChrome = fullscreen
+        ? Math.min(76, Math.round(safeH * 0.1)) + Math.round(topClearancePx * 0.5)
+        : Math.max(COVERFLOW_CONSTANTS.WINDOWED_CHROME_RESERVE_PX, Math.round(safeH * 0.14)) +
+          controlsOverlayH +
+          Math.round(topClearancePx * 0.65);
+    let availH = Math.max(120, safeH - baseChrome);
+
+    // On narrow portrait viewports (W < H), ensure the 1:1 square center cover fits cleanly within 88% of screen width
+    const ratio = fullscreen ? 19.0 / 30.0 : 2.0 / 3.0;
+    const f = 1.0 / Math.tan((COVERFLOW_CONSTANTS.FOV_Y_DEG * Math.PI) / 360.0);
+    const centerZ = 1.0 + (COVERFLOW_CONSTANTS.CENTER_Z_UNITS * COVERFLOW_CONSTANTS.Z_RANGE) / COVERFLOW_CONSTANTS.Z_MAX;
+    const projectedWidthPerAvailH = (ratio * f) / centerZ;
+    const maxAvailHForWidth = Math.floor((safeW * 0.88) / projectedWidthPerAvailH);
+    if (maxAvailHForWidth > 0 && availH > maxAvailHForWidth) {
+        availH = Math.max(90, maxAvailHForWidth);
+    }
+
+    const layout = computeCoverFlowLayout(safeW, safeH, { availH, fullscreen, portrait: false });
+    defaultYOffsetWorld = _computeDefaultTopShiftWorld(layout, topClearancePx);
+    return layout;
+}
+
+function _applyCamera(layout) {
+    if (!camera || !layout) return;
+    const cam = getThreeCameraParams(layout);
+    camera.fov = cam.fov;
+    camera.aspect = cam.aspect;
+    camera.near = cam.near;
+    camera.far = cam.far;
+    camera.position.set(cam.position[0], cam.position[1], cam.position[2]);
+    camera.up.set(cam.up[0], cam.up[1], cam.up[2]);
+    camera.lookAt(cam.lookAt[0], cam.lookAt[1], cam.lookAt[2]);
+    camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+}
+
+function _handleResize(container) {
+    if (!camera || !webglRenderer || !engine) {
+        return;
+    }
+    const width = container.clientWidth || 1;
+    const height = container.clientHeight || 1;
+    webglRenderer.setSize(width, height);
+
+    currentLayout = _computeLayoutForViewport(width, height);
+    yOffsetDeltaWorld = defaultYOffsetWorld;
+    _applyCamera(currentLayout);
+
+    engine.setLayout(currentLayout, { immediate: !engine.animating });
+    if (albumTextures.length && engine.selectedIndex >= 0) {
+        _syncSlidesFromEngine({ pruneAllOutside: !engine.animating });
+    }
+    _renderScene();
+    _updateCoverBounds();
+}
+
+/* =============================================================
+   Active Center Cover Screen Bounds Measurement (for app.js)
+   ============================================================= */
+
 function _measureCenterCoverBounds() {
-    if (!camera || !webglRenderer || currentSlideIndex < 0) {
+    if (!camera || !webglRenderer || !engine || engine.selectedIndex < 0 || !currentLayout) {
         return null;
     }
 
-    const slide = slideCards.get(currentSlideIndex);
-    if (!slide?.topPlane) {
+    const slide = slideCards.get(engine.selectedIndex);
+    if (!slide?.topPlane || !slide.visible) {
         return null;
     }
 
+    const centerState = engine.covers.get(engine.selectedIndex);
     if (
-        Math.abs(slide.rotation.y) > COVER_WIDTH_SYNC_ROT_EPS ||
-        Math.abs(slide.position.x) > COVER_WIDTH_SYNC_X_EPS
+        centerState &&
+        (Math.abs(slide.rotation.y) > COVER_WIDTH_SYNC_ROT_EPS ||
+            Math.abs(slide.position.x - currentLayout.cameraEyeX) > COVER_WIDTH_SYNC_X_EPS)
     ) {
         return "unstable";
     }
 
-    const halfWidth = PLANE_WIDTH / 2;
-    const halfHeight = PLANE_HEIGHT / 2;
+    slide.updateMatrixWorld(true);
+    const rect = webglRenderer.domElement.getBoundingClientRect();
+    const viewW = rect.width || currentLayout.viewW;
+    const viewH = rect.height || currentLayout.viewH;
+
+    // Unit PlaneGeometry corners: (-0.5, -0.5) .. (+0.5, +0.5)
     const corners = [
-        [-halfWidth, -halfHeight],
-        [halfWidth, -halfHeight],
-        [halfWidth, halfHeight],
-        [-halfWidth, halfHeight],
+        [-0.5, -0.5],
+        [+0.5, -0.5],
+        [+0.5, +0.5],
+        [-0.5, +0.5],
     ];
 
-    const rect = webglRenderer.domElement.getBoundingClientRect();
     let minX = Infinity;
     let maxX = -Infinity;
     let minY = Infinity;
     let maxY = -Infinity;
 
-    for (let index = 0; index < 4; index += 1) {
-        const point = coverMetricsCorners[index];
-        point.set(corners[index][0], corners[index][1], 0);
-        point.applyMatrix4(slide.topPlane.matrixWorld);
-        point.project(camera);
+    for (let i = 0; i < 4; i += 1) {
+        const pt = coverMetricsCorners[i];
+        pt.set(corners[i][0], corners[i][1], 0);
+        pt.applyMatrix4(slide.topPlane.matrixWorld);
+        pt.project(camera);
 
-        const vx = (point.x * 0.5 + 0.5) * rect.width;
-        const vy = (-point.y * 0.5 + 0.5) * rect.height;
+        const vx = (pt.x * 0.5 + 0.5) * viewW;
+        const vy = (-pt.y * 0.5 + 0.5) * viewH;
         minX = Math.min(minX, vx);
         maxX = Math.max(maxX, vx);
         minY = Math.min(minY, vy);
@@ -634,6 +636,10 @@ function _updateCoverBounds() {
     }
     coverBounds = measured;
 }
+
+/* =============================================================
+   Shared Procedural Textures (Fallback Cover & Exact Linear Reflection)
+   ============================================================= */
 
 function _createFallbackTexture() {
     const canvas = document.createElement("canvas");
@@ -665,138 +671,87 @@ function _createFallbackTexture() {
     return tex;
 }
 
-function _createReflectionFadeTexture() {
-    const canvas = document.createElement("canvas");
-    canvas.width = 2;
-    canvas.height = 256;
-    const ctx = canvas.getContext("2d");
-    const gradient = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    gradient.addColorStop(0, "#080808");
-    gradient.addColorStop(0.32, "#6f6f6f");
-    gradient.addColorStop(0.58, "#ededed");
-    gradient.addColorStop(1, "#ffffff");
-    ctx.fillStyle = gradient;
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.generateMipmaps = false;
-    texture.minFilter = THREE.LinearFilter;
-    texture.magFilter = THREE.LinearFilter;
-    return texture;
+/**
+ * Convert D3D9 sRGB-space scalar brightness [0..1] into Three.js linear color space
+ * so outputEncoding = THREE.sRGBEncoding renders the exact iTunes 10.7 brightness curve.
+ */
+function _srgbBrightnessToLinear(v) {
+    const c = _clamp(v, 0.0, 1.0);
+    return Math.pow(c, 2.2);
 }
 
-function _computeDynamicFov(viewportHeight) {
-    void viewportHeight;
-    // Keep the cover scale stable during window-height changes.
-    // The overlay UI can ride over the reflection area; shrinking the
-    // camera FOV to reserve a large fixed bottom band created the large
-    // dead space below the cover on short windows.
-    return BASE_FOV;
-}
+/**
+ * Shared reflection unit quad with exact original Apple iTunes 10.7 linear Gouraud
+ * vertex-color fade (0.40 at seam -> 0.05 at far bottom edge, zero gap, 100% height).
+ * Uses opaque RGB darkening (matching iTunes.dll @ 0x105cde04..0x105cdfbb on dark
+ * backgrounds) so overlapping side-cover reflections cleanly occlude one another
+ * with zero semi-transparent ghosting.
+ */
+function _createSharedReflectionGeometry() {
+    const geom = new THREE.PlaneGeometry(1, 1);
+    const pos = geom.attributes.position;
+    const seamLin = _srgbBrightnessToLinear(COVERFLOW_CONSTANTS.REFLECTION_SEAM_OPACITY); // 0.40 sRGB
+    const farLin = _srgbBrightnessToLinear(COVERFLOW_CONSTANTS.REFLECTION_FAR_OPACITY);   // 0.05 sRGB
+    const colors = new Float32Array(pos.count * 3);
 
-function _computeDynamicCenterScale(viewportWidth, viewportHeight) {
-    const safeWidth = Math.max(1, viewportWidth || 0);
-    const safeHeight = Math.max(1, viewportHeight || 0);
-    const isTouchLandscape = Boolean(
-        window.matchMedia?.("(hover: none) and (pointer: coarse) and (max-width: 932px) and (orientation: landscape)")?.matches
-    );
-    const heightFillRatio = isTouchLandscape ? 0.58 : 0.72;
-    const fovRadians = BASE_FOV * (Math.PI / 180);
-    const projectedCoverAtScaleOne =
-        safeHeight * PLANE_HEIGHT / (2 * Math.tan(fovRadians / 2) * CAMERA_Z);
-    const widthFitScale = (safeWidth * 0.86) / Math.max(1, projectedCoverAtScaleOne);
-    const heightFitScale = (safeHeight * heightFillRatio) / Math.max(1, projectedCoverAtScaleOne);
-    return _clamp(
-        Math.min(CENTER_SCALE, widthFitScale, heightFitScale),
-        MIN_CENTER_SCALE,
-        CENTER_SCALE
-    );
-}
-
-function _handleResize(container) {
-    if (!camera || !webglRenderer) {
-        return;
+    // Note: reflectionPlane has rotation.x = Math.PI, so local y < 0 (-0.5) maps to the
+    // top seam touching the cover bottom, and local y > 0 (+0.5) maps to the far bottom edge.
+    for (let i = 0; i < pos.count; i += 1) {
+        const y = pos.getY(i);
+        const c = y < 0 ? seamLin : farLin;
+        colors[i * 3] = c;
+        colors[i * 3 + 1] = c;
+        colors[i * 3 + 2] = c;
     }
-    const width = container.clientWidth || 1;
-    const height = container.clientHeight || 1;
-    webglRenderer.setSize(width, height);
-    camera.aspect = width / height;
-    camera.fov = _computeDynamicFov(height);
-    currentCenterScale = _computeDynamicCenterScale(width, height);
-    camera.updateProjectionMatrix();
-    currentSideCount = computeVisibleSideCount(width);
-    if (albumTextures.length && currentSlideIndex >= 0) {
-        jumpTo(currentSlideIndex);
-    } else {
-        _renderScene();
-        _updateCoverBounds();
-    }
-}
-
-function _clearSnapTimer() {
-    if (!snapTimerId) {
-        return;
-    }
-    window.clearTimeout(snapTimerId);
-    snapTimerId = 0;
+    geom.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    return geom;
 }
 
 function _clamp(value, min, max) {
     return Math.max(min, Math.min(max, value));
 }
 
+/* =============================================================
+   SlideCard Mesh Pair (Cover Quad + Seamless Mirrored Reflection)
+   Uses shared unit PlaneGeometry + unlit MeshBasicMaterial (2 tris/quad)
+   ============================================================= */
+
 class SlideCard extends THREE.Object3D {
     constructor(index, texture) {
         super();
         this.index = index;
-        this.topMaterial = new THREE.MeshLambertMaterial({ color: 0xffffff });
-        this.reflectionMaterial = new THREE.MeshLambertMaterial({
-            alphaMap: reflectionFadeTexture,
+
+        // Unlit textured quads matching iTunes D3DRS_LIGHTING=FALSE, D3DRS_CULLMODE=NONE, D3DRS_ZFUNC=ALWAYS
+        this.topMaterial = new THREE.MeshBasicMaterial({
             color: 0xffffff,
-            depthWrite: false,
-            opacity: 0.34,
-            side: THREE.DoubleSide,
             transparent: true,
-        });
-        this.reflectionDepthMaterial = new THREE.MeshBasicMaterial({
-            alphaMap: reflectionFadeTexture,
-            alphaTest: 0.02,
-            colorWrite: false,
-            depthTest: true,
-            depthWrite: true,
+            opacity: 1.0,
+            depthTest: false,
+            depthWrite: false,
             side: THREE.DoubleSide,
         });
 
-        this.contentRoot = new THREE.Group();
-        this.add(this.contentRoot);
+        this.reflectionMaterial = new THREE.MeshBasicMaterial({
+            color: 0xffffff,
+            vertexColors: true,
+            transparent: true,
+            opacity: 1.0,
+            depthTest: false,
+            depthWrite: false,
+            side: THREE.DoubleSide,
+        });
 
-        this.topPlane = new THREE.Mesh(
-            new THREE.PlaneGeometry(PLANE_WIDTH, PLANE_HEIGHT),
-            this.topMaterial
-        );
-        this.contentRoot.add(this.topPlane);
+        this.topPlane = new THREE.Mesh(sharedQuadGeometry, this.topMaterial);
+        this.topPlane.frustumCulled = false;
+        this.add(this.topPlane);
 
-        this.reflectionGeometry = new THREE.PlaneGeometry(PLANE_WIDTH, PLANE_HEIGHT);
-        this.reflectionDepthPlane = new THREE.Mesh(
-            this.reflectionGeometry,
-            this.reflectionDepthMaterial
-        );
-        this.reflectionDepthPlane.frustumCulled = false;
-        this.reflectionDepthPlane.position.y = -PLANE_HEIGHT - 0.5;
-        this.reflectionDepthPlane.rotation.x = Math.PI;
-        this.contentRoot.add(this.reflectionDepthPlane);
-
-        this.reflectionPlane = new THREE.Mesh(
-            this.reflectionGeometry,
-            this.reflectionMaterial
-        );
+        // Mirrored reflection seamlessly touching bottom edge (0 px gap, 100% cover height)
+        this.reflectionPlane = new THREE.Mesh(sharedReflectionGeometry, this.reflectionMaterial);
         this.reflectionPlane.frustumCulled = false;
-        this.reflectionPlane.position.y = -PLANE_HEIGHT - 0.5;
         this.reflectionPlane.rotation.x = Math.PI;
-        this.contentRoot.add(this.reflectionPlane);
+        this.add(this.reflectionPlane);
 
         this.applyTexture(texture || defaultTexture);
-        this.setSelected(false);
     }
 
     applyTexture(texture) {
@@ -807,16 +762,36 @@ class SlideCard extends THREE.Object3D {
         this.reflectionMaterial.needsUpdate = true;
     }
 
-    setSelected(selected) {
-        this.topMaterial.color.set(selected ? 0xffffff : 0xe1e1e1);
-        this.reflectionMaterial.opacity = selected ? 0.42 : 0.34;
+    updateLayoutAndAppearance(planeW, planeH, alpha, baseRenderOrder) {
+        this.topPlane.scale.set(planeW, planeH, 1);
+        this.topPlane.position.set(0, 0, 0);
+        this.topPlane.renderOrder = baseRenderOrder + 1;
+
+        // Exact 0 px gap mirrored below the cover bottom edge
+        this.reflectionPlane.scale.set(planeW, planeH, 1);
+        this.reflectionPlane.position.set(0, -planeH, 0);
+        this.reflectionPlane.renderOrder = baseRenderOrder;
+
+        // Exact iTunes sRGB brightness attenuation (1.0 center -> 0.8 at ±1 -> 0.1 at ±8 -> 0.0 at ±9)
+        // with opaque occlusion across -8..+8 (zero ghosting on covers OR reflections!) and smooth
+        // alpha fade-out across outer fade zone (±8 -> ±9) against NaviGlassPlayer's dark backdrop.
+        const clampedAlpha = _clamp(alpha, 0.0, 1.0);
+        const linearBrightness = _srgbBrightnessToLinear(clampedAlpha);
+        const edgeFadeOpacity =
+            clampedAlpha >= MIN_STACK_OPAQUE_ALPHA
+                ? 1.0
+                : _clamp(clampedAlpha / MIN_STACK_OPAQUE_ALPHA, 0.0, 1.0);
+
+        this.topMaterial.color.setRGB(linearBrightness, linearBrightness, linearBrightness);
+        this.topMaterial.opacity = edgeFadeOpacity;
+
+        this.reflectionMaterial.color.setRGB(linearBrightness, linearBrightness, linearBrightness);
+        this.reflectionMaterial.opacity = edgeFadeOpacity;
     }
 
     dispose() {
-        this.topPlane.geometry.dispose();
-        this.reflectionGeometry.dispose();
+        // Note: sharedQuadGeometry and sharedReflectionGeometry are module-shared and NOT disposed per slide
         this.topMaterial.dispose();
-        this.reflectionDepthMaterial.dispose();
         this.reflectionMaterial.dispose();
     }
 }
