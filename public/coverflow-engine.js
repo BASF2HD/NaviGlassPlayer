@@ -119,6 +119,23 @@ export function computeCoverFlowLayout(viewW, viewH, options = {}) {
     const sideStep = coverWInt - overlap;
     const outerExtra = idiv(overlap, 4);
 
+    // When normalizePerspective is enabled, expand the uniform side stack cleanly
+    // to fill wider/ultrawide viewports (bounded to 24 per side for GPU budget)
+    // while keeping slots 1..8 and perspective geometry identical.
+    let numSide = C.NUM_SIDE_COVERS;
+    if (normalizePerspective && sideStep > 0) {
+        const f = 1.0 / Math.tan((C.FOV_Y_DEG * DEG2RAD) / 2.0);
+        const centerPx = Math.max(1.0, (safeH * 0.5 * planeH * f) / centerZWorld);
+        const halfViewportCovers = (safeW * 0.5) / centerPx;
+        const sideStartNorm = 1.0 - gapInset / Math.max(1.0, coverW);
+        const sideStepNorm = sideStep / Math.max(1.0, coverW);
+        const outerHalfW = 0.5 * Math.cos(C.SIDE_ANGLE_DEG * DEG2RAD);
+        const fit = 1.0 + (halfViewportCovers / 0.97 - sideStartNorm - outerHalfW) / Math.max(1e-4, sideStepNorm);
+        if (fit > C.NUM_SIDE_COVERS) {
+            numSide = Math.min(24, Math.max(C.NUM_SIDE_COVERS, Math.ceil(fit)));
+        }
+    }
+
     const centerX = trunc(safeW * 0.5);
     const baselineY = idiv(ahInt, 10) - idiv(ahInt - baseH, 2) + ahInt;
     const yTop = baselineY - coverH - coverH / 3.0;
@@ -155,9 +172,9 @@ export function computeCoverFlowLayout(viewW, viewH, options = {}) {
         sideZUnits,
         cameraEyeX,
         cameraEyeY,
-        numSide: C.NUM_SIDE_COVERS,
+        numSide,
         numFade: C.NUM_FADE_COVERS,
-        maxWindowRadius: C.NUM_SIDE_COVERS + C.NUM_FADE_COVERS,
+        maxWindowRadius: numSide + C.NUM_FADE_COVERS,
         zMax: C.Z_MAX,
     };
 }
@@ -224,7 +241,10 @@ export function computeCoverOpacity(xLeft, layout) {
     const xLOut = computeSlotTarget(-(layout.numSide + 1), layout).x;
     const xROut = computeSlotTarget(layout.numSide + 1, layout).x;
 
-    const minStackAlpha = C.SIDE_MAX_OPACITY / layout.numSide;
+    // On wider viewports (numSide > 8), keep the exact same 3-slot fade band
+    // shifted cleanly to the outer end of the longer stack (matching PiTunes-Native).
+    const extraSlots = Math.max(0, layout.numSide - C.NUM_SIDE_COVERS);
+    const minStackAlpha = C.SIDE_MAX_OPACITY / C.NUM_SIDE_COVERS;
 
     if (xLeft <= xLOut || xLeft >= xROut) return 0.0;
     if (xLeft < xLEnd) {
@@ -232,7 +252,10 @@ export function computeCoverOpacity(xLeft, layout) {
         return Math.max(0.0, Math.min(1.0, t * minStackAlpha));
     }
     if (xLeft < xL1) {
-        const t = (xLeft - xLEnd) / (xL1 - xLEnd);
+        const shiftPx = extraSlots * layout.sideStep;
+        const xLFadeStart = xL1 - shiftPx;
+        if (xLeft >= xLFadeStart) return C.SIDE_MAX_OPACITY;
+        const t = (xLeft - xLEnd) / Math.max(1e-6, xLFadeStart - xLEnd);
         return minStackAlpha + t * (C.SIDE_MAX_OPACITY - minStackAlpha);
     }
     if (xLeft <= xCenter) {
@@ -244,7 +267,10 @@ export function computeCoverOpacity(xLeft, layout) {
         return 1.0 + t * (C.SIDE_MAX_OPACITY - 1.0);
     }
     if (xLeft <= xREnd) {
-        const t = (xLeft - xR1) / (xREnd - xR1);
+        const shiftPx = extraSlots * layout.sideStep;
+        const xRFadeStart = xR1 + shiftPx;
+        if (xLeft <= xRFadeStart) return C.SIDE_MAX_OPACITY;
+        const t = (xLeft - xRFadeStart) / Math.max(1e-6, xREnd - xRFadeStart);
         return C.SIDE_MAX_OPACITY + t * (minStackAlpha - C.SIDE_MAX_OPACITY);
     }
     const t = (xLeft - xREnd) / (xROut - xREnd);
@@ -698,11 +724,12 @@ export class CoverFlowEngine {
     /**
      * Return visible covers (opacity > 0) sorted strictly outside-in for painter's order.
      *
-     * Sorts by logical slot distance |albumIndex - selectedIndex| descending so inner
-     * covers always draw on top of outer covers during rapid multi-album sweeps (never
-     * letting rel=+2 draw over rel=+1 or a tilted side cover slice across the center
-     * cover), while smoothly keeping any outgoing center cover on top until the
-     * incoming center cover passes it in Z depth.
+     * Outgoing center covers stay on top only while strictly closer in Z than the
+     * incoming center cover; the selected cover stays above all non-handover covers
+     * so tilted neighbours never slice across it; remaining covers rank strictly
+     * outside-in by projected horizontal distance from the screen centre so even
+     * far multi-album jumps (e.g. target 30 albums away) never invert side-stack
+     * draw order.
      */
     getOrderedVisibleCovers(yOffsetDeltaWorld = 0.0) {
         const out = [];
@@ -714,12 +741,15 @@ export class CoverFlowEngine {
             if (tr.alpha > 0.0) {
                 const absRel = Math.abs(c.albumIndex - this.selectedIndex);
                 const isFrontHandover = absRel > 0 && c.z < centerZ - 0.5;
+                const zWorld = Math.max(1e-4, Math.abs(tr.z));
+                const projectedDist = (tr.distFromCenterPx * this.layout.centerZWorld) / zWorld;
                 out.push({
                     albumIndex: c.albumIndex,
                     state: c,
                     transform: tr,
                     _absRel: absRel,
                     _frontHandover: isFrontHandover,
+                    _projectedDist: projectedDist,
                 });
             }
         }
@@ -729,15 +759,21 @@ export class CoverFlowEngine {
                 return a._frontHandover ? 1 : -1;
             }
             if (a._frontHandover && b._frontHandover) {
-                const zDiff = b.state.z - a.state.z;
-                if (Math.abs(zDiff) > 1e-6) return zDiff;
+                if (a.state.z !== b.state.z) return b.state.z - a.state.z;
             }
-            // Strictly outside-in by logical distance from selectedIndex
+            // Selected cover stays above every non-handover cover
+            const aSelected = a._absRel === 0;
+            const bSelected = b._absRel === 0;
+            if (aSelected !== bSelected) {
+                return aSelected ? 1 : -1;
+            }
+            // Remaining covers paint outside-in by projected distance from screen centre
+            if (Math.abs(b._projectedDist - a._projectedDist) > 1e-6) {
+                return b._projectedDist - a._projectedDist;
+            }
             if (a._absRel !== b._absRel) {
                 return b._absRel - a._absRel;
             }
-            const distDiff = b.transform.distFromCenterPx - a.transform.distFromCenterPx;
-            if (Math.abs(distDiff) > 1e-6) return distDiff;
             return a.albumIndex - b.albumIndex;
         });
         return out;

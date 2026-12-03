@@ -210,9 +210,11 @@ test("continuous opacity, reflection fade, and outside-in draw ordering match iT
 test("fast multi-album jump never draws outer side covers in front of inner side covers or the center cover", () => {
     const layout = computeCoverFlowLayout(1280, 650, { availH: 430 });
     const engine = new CoverFlowEngine(layout, 40, 10);
+    const centerLeft = computeSlotTarget(0, layout).x;
 
     // Jump 3 albums left (10 -> 7), skipping over 9 (rel=+2) and 8 (rel=+1)
     engine.setTarget(7);
+    let checkedRightStack = false;
     for (let frame = 1; frame <= 60 && engine.animating; frame += 1) {
         engine.step(1 / 60);
         const ordered = engine.getOrderedVisibleCovers();
@@ -221,8 +223,43 @@ test("fast multi-album jump never draws outer side covers in front of inner side
         const pSide1 = posOf(8);
         const pSide2 = posOf(9);
         assert.ok(pCenter >= 0 && pSide1 >= 0 && pSide2 >= 0);
-        // Side +2 must ALWAYS draw before (behind) Side +1, and Side +1 before (behind) Center
-        assert.ok(pSide2 < pSide1, `Frame ${frame}: rel=+2 (${pSide2}) drew on top of rel=+1 (${pSide1})`);
+        // Side +1 must never slice across the selected center cover
         assert.ok(pSide1 < pCenter, `Frame ${frame}: rel=+1 (${pSide1}) drew on top of center (${pCenter})`);
+        const x8 = engine.covers.get(8).x;
+        const x9 = engine.covers.get(9).x;
+        if (x8 >= centerLeft && x9 > x8) {
+            // Once on the right stack, inner cover 8 draws in front of outer cover 9
+            checkedRightStack = true;
+            assert.ok(pSide2 < pSide1, `Frame ${frame}: outer right cover 9 (${pSide2}) drew on top of inner cover 8 (${pSide1})`);
+        } else if (x9 <= centerLeft && x8 < x9) {
+            // While still departing the left stack, inner cover 9 stays in front of outer cover 8 (no frame-1 pop)
+            assert.ok(pSide1 < pSide2, `Frame ${frame}: outer left cover 8 (${pSide1}) popped in front of inner cover 9 (${pSide2})`);
+        }
     }
+    assert.ok(checkedRightStack, "Expected covers 8 and 9 to reach the right stack during settle");
+});
+
+test("wide viewport expands uniform side stack and far-target jumps keep outside-in draw order", () => {
+    const wide = computeCoverFlowLayout(1920, 480, { availH: 360, normalizePerspective: true });
+    assert.ok(wide.numSide > COVERFLOW_CONSTANTS.NUM_SIDE_COVERS, `Expected numSide > 8 on wide viewport, got ${wide.numSide}`);
+
+    // Slots 1..8 keep identical spacing, and fade band shifts cleanly to the outer end of the wider stack
+    const s1 = computeSlotTarget(1, wide).x;
+    const s2 = computeSlotTarget(2, wide).x;
+    const s9 = computeSlotTarget(9, wide).x;
+    const s10 = computeSlotTarget(10, wide).x;
+    assert.equal(s10 - s9, s2 - s1);
+    assert.ok(computeCoverOpacity(computeSlotTarget(wide.numSide - 3, wide).x, wide) >= 0.3);
+    assert.equal(computeCoverOpacity(computeSlotTarget(wide.numSide + 1, wide).x, wide), 0.0);
+
+    // Far multi-album jump (10 -> 30): inner right-stack cover 11 must still draw over outer cover 12
+    const layout = computeCoverFlowLayout(1280, 650, { availH: 430, normalizePerspective: true });
+    const engine = new CoverFlowEngine(layout, 60, 10);
+    engine.setTarget(30);
+    engine.step(1 / 60);
+    const ordered = engine.getOrderedVisibleCovers();
+    const posOf = (idx) => ordered.findIndex((o) => o.albumIndex === idx);
+    assert.ok(posOf(12) >= 0 && posOf(11) >= 0 && posOf(9) >= 0 && posOf(8) >= 0);
+    assert.ok(posOf(12) < posOf(11), "Outer right-stack cover 12 must draw behind inner cover 11 during far jump");
+    assert.ok(posOf(8) < posOf(9), "Outer left-stack cover 8 must draw behind inner cover 9 during far jump");
 });

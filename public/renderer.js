@@ -218,7 +218,7 @@ export function getScrollOffset() {
 }
 
 export function getSideCount() {
-    return COVERFLOW_CONSTANTS.NUM_SIDE_COVERS;
+    return currentLayout ? currentLayout.numSide : COVERFLOW_CONSTANTS.NUM_SIDE_COVERS;
 }
 
 export function getCenterCoverMetrics() {
