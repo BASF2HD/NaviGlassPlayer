@@ -536,9 +536,9 @@ function _computeLayoutForViewport(width, height) {
 
     // Reserve top playback strip + bottom controls/info chrome so center cover, reflection & info panel stay cleanly framed
     let availH;
-    if (!fullscreen && captionReserveHeightPx != null) {
-        const desiredCoverPx = Math.max(100, safeH - topClearancePx - controlsOverlayH - captionReserveHeightPx);
-        availH = Math.max(120, Math.floor(desiredCoverPx / projectedWidthPerAvailH));
+    if (captionReserveHeightPx != null) {
+        const desiredCoverPx = Math.max(96, safeH - topClearancePx - controlsOverlayH - captionReserveHeightPx);
+        availH = Math.max(100, Math.floor(desiredCoverPx / projectedWidthPerAvailH));
     } else {
         const baseChrome = fullscreen
             ? Math.min(76, Math.round(safeH * 0.1)) + Math.round(topClearancePx * 0.5)

@@ -260,7 +260,44 @@ const audioOutputSettings = createAudioOutputSettings(elements.audioPlayer);
 
 const DEFAULT_CAPTION_FONT_SIZES = Object.freeze({ title: 50, artist: 31, album: 31 });
 
+function getAutoCaptionFontSizes(viewW, viewH) {
+    const w = Math.max(240, Number(viewW) || elements.container?.clientWidth || window.innerWidth || 1280);
+    const h = Math.max(240, Number(viewH) || elements.container?.clientHeight || window.innerHeight || 720);
+    const isPortrait = h > w;
+    if (w >= 1180 && h >= 720) {
+        return { ...DEFAULT_CAPTION_FONT_SIZES };
+    }
+    if (!isPortrait && h <= 500) {
+        // Mobile landscape (e.g. 667x375, 844x390, 932x430)
+        const t = clamp((h - 320) / 180, 0, 1);
+        return {
+            title: Math.round(16 + t * 8),
+            artist: Math.round(12 + t * 5),
+            album: Math.round(11 + t * 5),
+        };
+    }
+    if (isPortrait && w <= 767) {
+        // Mobile portrait (e.g. 375x667, 390x844, 430x932)
+        const t = clamp((w - 320) / 220, 0, 1);
+        return {
+            title: Math.round(20 + t * 8),
+            artist: Math.round(14 + t * 5),
+            album: Math.round(13 + t * 5),
+        };
+    }
+    // Tablet (portrait or landscape) / compact desktop window
+    const tW = clamp((w - 700) / 480, 0, 1);
+    const tH = clamp((h - 500) / 220, 0, 1);
+    const t = isPortrait ? tW * 0.65 : Math.min(tW, tH);
+    return {
+        title: Math.round(28 + t * (DEFAULT_CAPTION_FONT_SIZES.title - 28)),
+        artist: Math.round(19 + t * (DEFAULT_CAPTION_FONT_SIZES.artist - 19)),
+        album: Math.round(18 + t * (DEFAULT_CAPTION_FONT_SIZES.album - 18)),
+    };
+}
+
 let albumInfoFontScale = initialSettings.fontScale;
+let captionFontMode = "auto";
 let captionFontSizes = (() => {
     try {
         const saved = JSON.parse(window.localStorage.getItem("naviglassplayer-caption-font-sizes") || "null");
@@ -268,14 +305,35 @@ let captionFontSizes = (() => {
             const title = Math.max(10, Math.min(80, Math.round(Number(saved.title) || DEFAULT_CAPTION_FONT_SIZES.title)));
             const artist = Math.max(10, Math.min(80, Math.round(Number(saved.artist) || DEFAULT_CAPTION_FONT_SIZES.artist)));
             const album = Math.max(10, Math.min(80, Math.round(Number(saved.album) || DEFAULT_CAPTION_FONT_SIZES.album)));
-            if (title === 40 && artist === 25 && album === 25) {
+            if (saved.mode === "auto") {
+                captionFontMode = "auto";
                 return { ...DEFAULT_CAPTION_FONT_SIZES };
             }
+            if (saved.mode === "custom") {
+                captionFontMode = "custom";
+                return { title, artist, album };
+            }
+            // Legacy storage without explicit mode: migrate default presets into Dynamic (Auto)
+            const isLegacyDefault =
+                (title === 40 && artist === 25 && album === 25) ||
+                (title === DEFAULT_CAPTION_FONT_SIZES.title &&
+                    artist === DEFAULT_CAPTION_FONT_SIZES.artist &&
+                    album === DEFAULT_CAPTION_FONT_SIZES.album);
+            if (isLegacyDefault) {
+                captionFontMode = "auto";
+                return { ...DEFAULT_CAPTION_FONT_SIZES };
+            }
+            captionFontMode = "custom";
             return { title, artist, album };
         }
     } catch (_error) {}
+    captionFontMode = "auto";
     return { ...DEFAULT_CAPTION_FONT_SIZES };
 })();
+
+function getEffectiveCaptionFontSizes(viewW, viewH) {
+    return captionFontMode === "custom" ? captionFontSizes : getAutoCaptionFontSizes(viewW, viewH);
+}
 let browseEntries = [];
 let browseCountKey = "";
 let browseCountFailed = false;
@@ -4493,22 +4551,20 @@ function renderSettingsDropdown() {
     const canGrow = albumInfoFontScale < MAX_FONT_SCALE - 0.01;
     const canReset = Math.abs(albumInfoFontScale - DEFAULT_FONT_SCALE) > 0.01;
 
-    const isCaptionDefault =
-        captionFontSizes.title === DEFAULT_CAPTION_FONT_SIZES.title &&
-        captionFontSizes.artist === DEFAULT_CAPTION_FONT_SIZES.artist &&
-        captionFontSizes.album === DEFAULT_CAPTION_FONT_SIZES.album;
+    const activeCaptionSizes = getEffectiveCaptionFontSizes();
+    const isCaptionAuto = captionFontMode === "auto";
 
     elements.settingsDropdown.innerHTML = `
         <div class="browse-dropdown-section">
             <div class="settings-stack">
                 <div class="settings-summary">
                     <span class="browse-dropdown-label">Album Info Font</span>
-                    <button class="settings-step-btn" data-settings-action="caption-font-reset" ${isCaptionDefault ? "disabled" : ""}>Reset</button>
+                    <button class="settings-step-btn ${isCaptionAuto ? "is-active" : ""}" data-settings-action="caption-font-auto" aria-pressed="${isCaptionAuto}">${isCaptionAuto ? "Auto" : "Auto (Reset)"}</button>
                 </div>
                 ${[
-                    ["title", "Title", captionFontSizes.title],
-                    ["artist", "Artist / singer", captionFontSizes.artist],
-                    ["album", "Album", captionFontSizes.album],
+                    ["title", "Title", activeCaptionSizes.title],
+                    ["artist", "Artist / singer", activeCaptionSizes.artist],
+                    ["album", "Album", activeCaptionSizes.album],
                 ].map(([key, label, px]) => `
                     <div class="settings-summary">
                         <span class="browse-dropdown-meta">${label}</span>
@@ -5727,12 +5783,15 @@ function ensureTextureAtIndex(index) {
 function fitInfoPanelTypography(coverWidthPx, availableHeightPx) {
     const safeWidth = Math.max(120, coverWidthPx || 0);
     const safeHeight = Math.max(10, Math.floor(availableHeightPx || 0));
+    const containerWidth = elements.container?.clientWidth || window.innerWidth || 0;
+    const containerHeight = elements.container?.clientHeight || window.innerHeight || 0;
     const fullscreenActive = Boolean(getFullscreenElement()) || state.playerFullscreen;
-    const scaleFactor = fullscreenActive ? 1.08 : 1;
+    const effectiveSizes = getEffectiveCaptionFontSizes(containerWidth, containerHeight);
+    const scaleFactor = fullscreenActive && containerHeight >= 600 ? 1.06 : 1;
     let lineHeight = 1.15;
-    let titleSize = clamp(Math.round(captionFontSizes.title * scaleFactor), 10, 80);
-    let artistSize = clamp(Math.round(captionFontSizes.artist * scaleFactor), 10, 80);
-    let albumLineSize = clamp(Math.round(captionFontSizes.album * scaleFactor), 10, 80);
+    let titleSize = clamp(Math.round(effectiveSizes.title * scaleFactor), 10, 80);
+    let artistSize = clamp(Math.round(effectiveSizes.artist * scaleFactor), 10, 80);
+    let albumLineSize = clamp(Math.round(effectiveSizes.album * scaleFactor), 10, 80);
     const basePadX = clamp(Math.round(safeWidth * 0.02), 4, 12);
     const actionsInset =
         elements.infoPanel.classList.contains("has-actions") &&
@@ -5753,7 +5812,7 @@ function fitInfoPanelTypography(coverWidthPx, availableHeightPx) {
         gap * 2 +
         padTop;
 
-    if (!fullscreenActive && availableHeightPx != null && contentHeight() > safeHeight) {
+    if (availableHeightPx != null && contentHeight() > safeHeight) {
         const ratio = safeHeight / contentHeight();
         titleSize = Math.max(8, Math.floor(titleSize * ratio));
         artistSize = Math.max(8, Math.floor(artistSize * ratio));
@@ -5997,15 +6056,18 @@ function fitDrawerTypography(drawerWidthPx, drawerHeightPx) {
     elements.container.style.setProperty("--drawer-header-actions-gap", `${Math.round(mix(5, 10))}px`);
     elements.container.style.setProperty("--drawer-title-size", `${mix(10.5, 15).toFixed(1)}px`);
     elements.container.style.setProperty("--drawer-count-size", `${mix(8, 11).toFixed(1)}px`);
-    elements.container.style.setProperty("--drawer-close-size", `${Math.round(mix(20, 30))}px`);
+    const closeSize = Math.round(mix(20, 30));
+    const cellPadX = Math.round(mix(3, 8));
+    const actionColWidth = (closeSize + 2) * 2 + 4 + cellPadX * 2 + 4;
+    elements.container.style.setProperty("--drawer-close-size", `${closeSize}px`);
     elements.container.style.setProperty("--drawer-close-radius", `${Math.round(mix(3, 4))}px`);
     elements.container.style.setProperty("--drawer-close-icon-size", `${Math.round(mix(13, 20))}px`);
     elements.container.style.setProperty("--drawer-table-head-size", `${mix(8, 11).toFixed(1)}px`);
     elements.container.style.setProperty("--drawer-cell-pad-y", `${Math.round(mix(3, 9))}px`);
-    elements.container.style.setProperty("--drawer-cell-pad-x", `${Math.round(mix(3, 8))}px`);
+    elements.container.style.setProperty("--drawer-cell-pad-x", `${cellPadX}px`);
     elements.container.style.setProperty("--drawer-col-nr-width", `${Math.round(mix(16, 30))}px`);
-    elements.container.style.setProperty("--drawer-col-duration-width", `${Math.round(mix(28, 52))}px`);
-    elements.container.style.setProperty("--drawer-col-actions-width", `${Math.round(mix(56, 84))}px`);
+    elements.container.style.setProperty("--drawer-col-duration-width", `${Math.round(mix(40, 58))}px`);
+    elements.container.style.setProperty("--drawer-col-actions-width", `${actionColWidth}px`);
     elements.container.style.setProperty("--drawer-title-min-width", `${Math.round(mix(72, 156))}px`);
     elements.container.style.setProperty("--drawer-meta-size", `${mix(9.5, 13).toFixed(1)}px`);
     elements.container.style.setProperty("--drawer-row-title-size", `${mix(9.5, 14).toFixed(1)}px`);
@@ -6057,21 +6119,28 @@ function positionInfoPanel() {
     const fullscreenActive = Boolean(getFullscreenElement()) || state.playerFullscreen;
     const controlsTop = getControlsSurfaceTop();
     const controlsTopLocal = controlsTop - containerRect.top;
+    const fullscreenBottomMargin = fullscreenActive ? Math.max(10, Math.round(containerHeight * 0.025)) : 2;
+    const bottomFloorLocal = fullscreenActive
+        ? Math.max(120, containerHeight - fullscreenBottomMargin)
+        : controlsTopLocal;
     const infoPanelGap = 6;
-    const infoBottomMargin = 2;
-    const captionBudget = Math.max(35, Math.floor(controlsTopLocal * 0.34));
-    const rawGap = clamp(Math.round(captionFontSizes.title * 0.06), 1, 5);
+    const infoBottomMargin = fullscreenActive ? fullscreenBottomMargin : 2;
+    const effectiveCaptionSizes = getEffectiveCaptionFontSizes(containerWidth, containerHeight);
+    const captionScale = fullscreenActive && containerHeight >= 600 ? 1.06 : 1;
+    const captionBudget = Math.max(35, Math.floor(bottomFloorLocal * 0.34));
+    const rawGap = clamp(Math.round(effectiveCaptionSizes.title * captionScale * 0.06), 1, 5);
     const rawCaptionHeight =
-        Math.ceil(captionFontSizes.title * 1.15) +
-        Math.ceil(captionFontSizes.artist * 1.15) +
-        Math.ceil(captionFontSizes.album * 1.15) +
+        Math.ceil(effectiveCaptionSizes.title * captionScale * 1.15) +
+        Math.ceil(effectiveCaptionSizes.artist * captionScale * 1.15) +
+        Math.ceil(effectiveCaptionSizes.album * captionScale * 1.15) +
         rawGap * 2;
     const targetCaptionHeight = Math.min(rawCaptionHeight, captionBudget);
 
     // Match PiTunes-Native: shrinking the caption font increases the vertical cover
     // height (keeping the top seek strip pinned near the top), and growing the font
-    // scales the cover down cleanly to make room for the 3-line caption band.
-    setCaptionReserveHeight(fullscreenActive ? null : targetCaptionHeight + infoPanelGap + infoBottomMargin);
+    // scales the cover down cleanly to make room for the 3-line caption band — in
+    // BOTH windowed and fullscreen modes so album info never clips off the bottom.
+    setCaptionReserveHeight(targetCaptionHeight + infoPanelGap + infoBottomMargin);
 
     const coverMetrics = getCenterCoverMetrics();
     if (Math.abs(coverMetrics.offsetY - coverMetrics.defaultOffsetY) > 0.01) {
@@ -6155,7 +6224,7 @@ function positionInfoPanel() {
 
     const showAlbum = !elements.trackAlbum.hidden;
 
-    if (!fullscreenActive) {
+    {
         const desiredTopMargin = getDesiredTopMarginPx(coverHeightPx);
         const playbackGap = getPlaybackGapPx(coverHeightPx);
         const playbackHeightPx = Math.max(
@@ -6163,7 +6232,7 @@ function positionInfoPanel() {
             Math.round(elements.playbackStrip.getBoundingClientRect().height || elements.playbackStrip.offsetHeight || 0)
         );
         const minCoverTop = desiredTopMargin + playbackHeightPx + playbackGap;
-        const maxCoverBottom = controlsTopLocal - infoBottomMargin - targetCaptionHeight - infoPanelGap;
+        const maxCoverBottom = bottomFloorLocal - infoBottomMargin - targetCaptionHeight - infoPanelGap;
 
         for (let pass = 0; pass < 3; pass += 1) {
             const freeVertical = (maxCoverBottom - coverHeightPx) - minCoverTop;
@@ -6204,7 +6273,7 @@ function positionInfoPanel() {
     const minInfoTop = Math.round(coverBounds.bottom + infoPanelGap);
     const availableInfoHeight = Math.max(
         24,
-        Math.floor((fullscreenActive ? containerHeight : controlsTopLocal) - minInfoTop - infoBottomMargin)
+        Math.floor(bottomFloorLocal - minInfoTop - infoBottomMargin)
     );
 
     if (!fullscreenActive && !showAlbum && availableInfoHeight < 10) {
@@ -6224,32 +6293,21 @@ function positionInfoPanel() {
             window.matchMedia?.("(min-width: 700px) and (max-width: 1180px) and (orientation: portrait)")?.matches
         );
         const isLandscapeTouchLayout = Boolean(
-            window.matchMedia?.("(hover: none) and (pointer: coarse) and (max-width: 932px) and (orientation: landscape)")?.matches
+            window.matchMedia?.("(hover: none) and (pointer: coarse) and (max-width: 960px) and (orientation: landscape)")?.matches
         );
-        const maxVisibleInfoTop = Math.max(
-            minInfoTop,
-            Math.floor(containerHeight - renderedInfoHeight - infoBottomMargin)
+        const maxInfoTop = Math.max(
+            0,
+            Math.floor(bottomFloorLocal - infoBottomMargin - renderedInfoHeight)
         );
         let infoTop;
         if (fullscreenActive) {
-            const nearCoverGap = clamp(Math.round(coverHeightPx * 0.018), 4, 14);
-            infoTop = Math.min(minInfoTop + nearCoverGap, maxVisibleInfoTop);
+            const nearCoverGap = clamp(Math.round(coverHeightPx * 0.015), 2, 10);
+            infoTop = Math.min(minInfoTop + nearCoverGap, maxInfoTop);
         } else if (isPortraitTouchLayout || isTabletPortraitTouchLayout || isLandscapeTouchLayout) {
-            const maxInfoTop = Math.max(
-                minInfoTop,
-                Math.floor(controlsTopLocal - infoBottomMargin - renderedInfoHeight)
-            );
             infoTop = Math.min(maxInfoTop, minInfoTop);
         } else {
-            const maxInfoTop = Math.max(
-                minInfoTop,
-                Math.floor(controlsTopLocal - infoBottomMargin - renderedInfoHeight)
-            );
             const centeredOffset = Math.max(0, Math.min(12, Math.floor((maxInfoTop - minInfoTop) * 0.6)));
             infoTop = Math.min(maxInfoTop, minInfoTop + centeredOffset);
-        }
-        if (!fullscreenActive) {
-            infoTop = Math.min(infoTop, Math.floor(controlsTopLocal - infoBottomMargin - renderedInfoHeight));
         }
         elements.infoPanel.style.top = `${Math.max(0, infoTop)}px`;
     }
@@ -6261,10 +6319,24 @@ function positionInfoPanel() {
         bottom: Math.round(coverBounds.bottom),
     };
 
-    const drawerLeft = Math.round(activeCoverHitBox.left);
-    const drawerTop = Math.round(activeCoverHitBox.top);
-    const drawerWidth = Math.max(0, Math.round(activeCoverHitBox.right - activeCoverHitBox.left));
-    const drawerHeight = Math.max(0, Math.round(activeCoverHitBox.bottom - activeCoverHitBox.top));
+    const rawDrawerLeft = Math.round(activeCoverHitBox.left);
+    const rawDrawerTop = Math.round(activeCoverHitBox.top);
+    const rawDrawerWidth = Math.max(0, Math.round(activeCoverHitBox.right - activeCoverHitBox.left));
+    const rawDrawerHeight = Math.max(0, Math.round(activeCoverHitBox.bottom - activeCoverHitBox.top));
+    const expandLandscapeDrawer = containerHeight <= 520 && containerWidth > containerHeight && rawDrawerWidth < 400;
+    elements.songsDrawer.classList.toggle("is-landscape-expanded", expandLandscapeDrawer);
+    const drawerWidth = expandLandscapeDrawer
+        ? Math.min(Math.max(rawDrawerWidth, Math.round(containerWidth * 0.66)), Math.max(rawDrawerWidth, 480), containerWidth - 24)
+        : rawDrawerWidth;
+    const drawerHeight = expandLandscapeDrawer
+        ? Math.min(Math.max(rawDrawerHeight, Math.round(containerHeight * 0.78)), containerHeight - 24)
+        : rawDrawerHeight;
+    const drawerLeft = expandLandscapeDrawer
+        ? Math.round((containerWidth - drawerWidth) / 2)
+        : rawDrawerLeft;
+    const drawerTop = expandLandscapeDrawer
+        ? Math.round((containerHeight - drawerHeight) / 2)
+        : rawDrawerTop;
     fitDrawerTypography(drawerWidth, drawerHeight);
 
     elements.songsDrawer.style.left = `${drawerLeft}px`;
@@ -6973,17 +7045,28 @@ function handleCoverSurfaceTap(target, clientX, clientY) {
     return true;
 }
 
-function coverSwipeStepCount(dx, dt) {
+function coverTouchReferenceSpan() {
     const viewportWidth = Math.max(
         1,
         elements.container.clientWidth || window.innerWidth || document.documentElement.clientWidth || 1
     );
+    const viewportHeight = Math.max(
+        1,
+        elements.container.clientHeight || window.innerHeight || document.documentElement.clientHeight || 1
+    );
+    // Normalize touch travel by the shorter viewport axis (consistent physical thumb
+    // distance between mobile portrait and mobile landscape instead of 2.3x slower in landscape).
+    return Math.min(viewportWidth, Math.max(360, viewportHeight));
+}
+
+function coverSwipeStepCount(dx, dt) {
+    const refSpan = coverTouchReferenceSpan();
     const distance = Math.abs(dx);
     const duration = Math.max(1, dt || 1);
     const velocity = distance / duration;
-    const distanceSteps = Math.max(1, Math.round(distance / Math.max(42, viewportWidth * 0.16)));
-    const velocityBoost = velocity > 1.8 ? 2 : velocity > 1.1 ? 1 : 0;
-    return clamp(distanceSteps + velocityBoost, 1, 6);
+    const distanceSteps = Math.max(1, Math.round(distance / Math.max(34, refSpan * 0.13)));
+    const velocityBoost = velocity > 1.8 ? 4 : velocity > 1.2 ? 2 : velocity > 0.75 ? 1 : 0;
+    return clamp(distanceSteps + velocityBoost, 1, 10);
 }
 
 function handleCoverSurfaceSwipe(dx, dt) {
@@ -6992,11 +7075,8 @@ function handleCoverSurfaceSwipe(dx, dt) {
 }
 
 function coverDragStepThreshold() {
-    const viewportWidth = Math.max(
-        1,
-        elements.container.clientWidth || window.innerWidth || document.documentElement.clientWidth || 1
-    );
-    return Math.max(34, viewportWidth * 0.1);
+    const refSpan = coverTouchReferenceSpan();
+    return clamp(Math.round(refSpan * 0.1), 30, 48);
 }
 
 function setConnectModalOpen(open) {
@@ -9822,19 +9902,28 @@ function setupInput() {
             const line = option.dataset.line;
             if (["title", "artist", "album"].includes(line)) {
                 const delta = action === "caption-font-up" ? 2 : -2;
+                const base = getEffectiveCaptionFontSizes();
+                captionFontMode = "custom";
                 captionFontSizes = {
-                    ...captionFontSizes,
-                    [line]: clampNumber((Number(captionFontSizes[line]) || 25) + delta, 10, 80),
+                    ...base,
+                    [line]: clampNumber((Number(base[line]) || 25) + delta, 10, 80),
                 };
-                window.localStorage.setItem("naviglassplayer-caption-font-sizes", JSON.stringify(captionFontSizes));
+                window.localStorage.setItem(
+                    "naviglassplayer-caption-font-sizes",
+                    JSON.stringify({ mode: "custom", ...captionFontSizes })
+                );
                 renderBrowseMenus();
                 positionInfoPanel();
             }
             return;
         }
-        if (action === "caption-font-reset") {
+        if (action === "caption-font-auto" || action === "caption-font-reset") {
+            captionFontMode = "auto";
             captionFontSizes = { ...DEFAULT_CAPTION_FONT_SIZES };
-            window.localStorage.removeItem("naviglassplayer-caption-font-sizes");
+            window.localStorage.setItem(
+                "naviglassplayer-caption-font-sizes",
+                JSON.stringify({ mode: "auto", ...DEFAULT_CAPTION_FONT_SIZES })
+            );
             renderBrowseMenus();
             positionInfoPanel();
             return;
@@ -10197,6 +10286,22 @@ function setupInput() {
         });
     }
 
+        let touchRecentSamples = [];
+        const recordTouchSample = (x, now) => {
+            touchRecentSamples.push({ x, t: now });
+            const cutoff = now - 110;
+            while (touchRecentSamples.length > 2 && touchRecentSamples[0].t < cutoff) {
+                touchRecentSamples.shift();
+            }
+        };
+        const computeReleaseVelocityPxPerMs = (endX, endTime) => {
+            if (touchRecentSamples.length < 2) return 0;
+            const first = touchRecentSamples[0];
+            const dt = endTime - first.t;
+            if (dt < 8 || dt > 180) return 0;
+            return (endX - first.x) / dt;
+        };
+
         elements.container.addEventListener(
             "touchstart",
             (event) => {
@@ -10212,12 +10317,14 @@ function setupInput() {
                 if (!touchCanNavigateAlbums) {
                     return;
                 }
+                const now = Date.now();
                 touchStartX = event.touches[0].clientX;
                 touchStartY = event.touches[0].clientY;
                 touchLastStepX = event.touches[0].clientX;
-                touchStartTime = Date.now();
+                touchStartTime = now;
                 touchStartTarget = event.target;
                 touchMovedAsSwipe = false;
+                touchRecentSamples = [{ x: touchStartX, t: now }];
             },
             { passive: false }
         );
@@ -10232,7 +10339,10 @@ function setupInput() {
                     event.preventDefault();
                     return;
                 }
-                const dx = event.touches[0].clientX - touchStartX;
+                const now = Date.now();
+                const currentX = event.touches[0].clientX;
+                recordTouchSample(currentX, now);
+                const dx = currentX - touchStartX;
                 const dy = event.touches[0].clientY - touchStartY;
                 const horizontalGesture = Math.abs(dx) >= 12 && Math.abs(dx) > Math.abs(dy);
                 if (state.drawerOpen && horizontalGesture) {
@@ -10240,13 +10350,13 @@ function setupInput() {
                     setSongsDrawerOpen(false);
                 } else if (!state.drawerOpen && horizontalGesture) {
                     const threshold = coverDragStepThreshold();
-                    const stepDx = event.touches[0].clientX - touchLastStepX;
+                    const stepDx = currentX - touchLastStepX;
                     const steps = Math.trunc(Math.abs(stepDx) / threshold);
                     if (steps > 0) {
-                        navigateBrowseBy((stepDx > 0 ? -1 : 1) * Math.min(steps, 4));
+                        navigateBrowseBy((stepDx > 0 ? -1 : 1) * Math.min(steps, 6));
                         touchLastStepX += Math.sign(stepDx) * threshold * steps;
                         touchMovedAsSwipe = true;
-                        lastTouchPointerHandledAt = Date.now();
+                        lastTouchPointerHandledAt = now;
                     }
                 }
                 if (horizontalGesture) {
@@ -10264,30 +10374,42 @@ function setupInput() {
                     touchStartedInsideDrawer = false;
                     touchMovedAsSwipe = false;
                     touchStartTarget = null;
+                    touchRecentSamples = [];
                     return;
                 }
 
-                const dx = event.changedTouches[0].clientX - touchStartX;
+                const now = Date.now();
+                const endX = event.changedTouches[0].clientX;
+                const dx = endX - touchStartX;
                 const dy = event.changedTouches[0].clientY - touchStartY;
-                const dt = Date.now() - touchStartTime;
-                const isSwipe = !touchMovedAsSwipe && Math.abs(dx) >= 28 && Math.abs(dx) > Math.abs(dy) * 1.15;
+                const dt = now - touchStartTime;
+                const isSwipe = !touchMovedAsSwipe && Math.abs(dx) >= 24 && Math.abs(dx) > Math.abs(dy) * 1.15;
                 const isTap = dt <= 420 && Math.abs(dx) < 14 && Math.abs(dy) < 14;
 
                 if (isSwipe) {
                     handleCoverSurfaceSwipe(dx, dt);
+                } else if (touchMovedAsSwipe && !state.drawerOpen) {
+                    // Apply fast-flick momentum coast matching touchpad feel in both landscape & portrait
+                    const releaseV = computeReleaseVelocityPxPerMs(endX, now);
+                    const absV = Math.abs(releaseV);
+                    if (absV >= 0.65) {
+                        const momentumSteps = clamp(Math.round((absV - 0.5) * 3.6), 1, 10);
+                        navigateBrowseBy((releaseV > 0 ? -1 : 1) * momentumSteps);
+                    }
                 } else if (isTap) {
                     handleCoverSurfaceTap(
                         touchStartTarget,
-                        event.changedTouches[0].clientX,
+                        endX,
                         event.changedTouches[0].clientY
                     );
                 }
 
-                lastTouchPointerHandledAt = Date.now();
+                lastTouchPointerHandledAt = now;
                 touchStartTarget = null;
                 touchCanNavigateAlbums = false;
                 touchStartedInsideDrawer = false;
                 touchMovedAsSwipe = false;
+                touchRecentSamples = [];
                 event.preventDefault();
             },
             { passive: false }
