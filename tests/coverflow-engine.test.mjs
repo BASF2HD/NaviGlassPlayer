@@ -263,3 +263,27 @@ test("wide viewport expands uniform side stack and far-target jumps keep outside
     assert.ok(posOf(12) < posOf(11), "Outer right-stack cover 12 must draw behind inner cover 11 during far jump");
     assert.ok(posOf(8) < posOf(9), "Outer left-stack cover 8 must draw behind inner cover 9 during far jump");
 });
+
+test("rapid consecutive scrolling never lets a tilted outgoing cover crop the center cover", () => {
+    const layout = computeCoverFlowLayout(1280, 650, { availH: 430, normalizePerspective: true });
+    const engine = new CoverFlowEngine(layout, 60, 10);
+    // Simulate rapid 4-step swipe (10 -> 11 -> 12 -> 13 -> 14) with 1 frame between retargets
+    for (const next of [11, 12, 13, 14]) {
+        engine.setTarget(next);
+        engine.step(1 / 60);
+    }
+    for (let frame = 0; frame < 60 && engine.animating; frame += 1) {
+        engine.step(1 / 60);
+        const ordered = engine.getOrderedVisibleCovers();
+        const posOf = (idx) => ordered.findIndex((o) => o.albumIndex === idx);
+        const pCenter = posOf(14);
+        assert.ok(pCenter >= 0);
+        // Outgoing cover 10 (absRel=4) and tilted neighbours 12/13 must never draw on top of center 14
+        for (const other of [10, 11, 12, 13, 15, 16]) {
+            const pOther = posOf(other);
+            if (pOther >= 0) {
+                assert.ok(pOther < pCenter, `Frame ${frame}: cover ${other} (${pOther}) drew over center 14 (${pCenter})`);
+            }
+        }
+    }
+});

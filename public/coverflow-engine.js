@@ -735,14 +735,22 @@ export class CoverFlowEngine {
         const out = [];
         const centerCover = this.covers.get(this.selectedIndex);
         const centerZ = centerCover ? centerCover.z : C.CENTER_Z_UNITS;
+        const centerLeft = computeSlotTarget(0, this.layout).x;
 
         for (const c of this.covers.values()) {
             const tr = computeThreeCoverTransform(c, this.layout, yOffsetDeltaWorld);
             if (tr.alpha > 0.0) {
-                const absRel = Math.abs(c.albumIndex - this.selectedIndex);
-                const isFrontHandover = absRel > 0 && c.z < centerZ - 0.5;
+                const rel = c.albumIndex - this.selectedIndex;
+                const absRel = Math.abs(rel);
+                // Only an immediate adjacent outgoing cover (absRel === 1) that is still
+                // nearly flat (< 30 deg) and strictly closer in Z stays on top during a
+                // 1-step handover. During rapid multi-album scrolls (absRel >= 2) or once
+                // tilted, the incoming selected center cover always stays cleanly on top.
+                const isFrontHandover = absRel === 1 && c.z < centerZ - 0.5 && Math.abs(c.angle) < 30.0;
                 const zWorld = Math.max(1e-4, Math.abs(tr.z));
                 const projectedDist = (tr.distFromCenterPx * this.layout.centerZWorld) / zWorld;
+                const dx = c.x - centerLeft;
+                const onDestSide = absRel === 0 || (rel > 0 ? dx >= -1.0 : dx <= 1.0);
                 out.push({
                     albumIndex: c.albumIndex,
                     state: c,
@@ -750,11 +758,12 @@ export class CoverFlowEngine {
                     _absRel: absRel,
                     _frontHandover: isFrontHandover,
                     _projectedDist: projectedDist,
+                    _onDestSide: onDestSide,
                 });
             }
         }
         out.sort((a, b) => {
-            // Outgoing center cover stays smoothly on top only while strictly closer in Z
+            // Immediate adjacent outgoing center cover stays on top only during early flat handover
             if (a._frontHandover !== b._frontHandover) {
                 return a._frontHandover ? 1 : -1;
             }
@@ -767,7 +776,13 @@ export class CoverFlowEngine {
             if (aSelected !== bSelected) {
                 return aSelected ? 1 : -1;
             }
-            // Remaining covers paint outside-in by projected distance from screen centre
+            // Covers on their destination side paint strictly outside-in by logical slot distance
+            // (Coverflow-research §5.1) so fast multi-album scrubs never invert stack order.
+            if (a._onDestSide && b._onDestSide && a._absRel !== b._absRel) {
+                return b._absRel - a._absRel;
+            }
+            // Departing covers still on the opposite side (e.g. far jumps) paint outside-in by
+            // projected distance from screen centre so outer covers never pop in front of inner ones.
             if (Math.abs(b._projectedDist - a._projectedDist) > 1e-6) {
                 return b._projectedDist - a._projectedDist;
             }

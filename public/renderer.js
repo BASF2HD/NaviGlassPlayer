@@ -440,7 +440,7 @@ function _syncSlidesFromEngine({ pruneAllOutside = false } = {}) {
             transform.planeW,
             transform.planeH,
             transform.alpha,
-            drawIdx * 2
+            drawIdx
         );
     }
 
@@ -801,15 +801,17 @@ class SlideCard extends THREE.Object3D {
         this.reflectionMaterial.needsUpdate = true;
     }
 
-    updateLayoutAndAppearance(planeW, planeH, alpha, baseRenderOrder) {
+    updateLayoutAndAppearance(planeW, planeH, alpha, drawIdx) {
         this.topPlane.scale.set(planeW, planeH, 1);
         this.topPlane.position.set(0, 0, 0);
-        this.topPlane.renderOrder = baseRenderOrder + 1;
+        // Paint all reflections strictly behind all cover faces so a sloping
+        // reflection never cuts across or crops an adjacent cover face.
+        this.topPlane.renderOrder = 1000 + drawIdx;
 
         // Exact 0 px gap mirrored below the cover bottom edge
         this.reflectionPlane.scale.set(planeW, planeH, 1);
         this.reflectionPlane.position.set(0, -planeH, 0);
-        this.reflectionPlane.renderOrder = baseRenderOrder;
+        this.reflectionPlane.renderOrder = drawIdx;
 
         // Keep visible side covers bright and evenly lit (matching macOS iTunes
         // fast-scroll captures) with a gentle fade only at the extreme left/right

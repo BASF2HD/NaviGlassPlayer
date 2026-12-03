@@ -388,7 +388,7 @@ let albumDetailsLoadPromises = new Map();
 let drawerDetailPrefetchTimerId = 0;
 let drawerContextLoad = null;
 const albumDetailPrefetchQueue = createRequestQueue(2);
-const artworkRequestQueue = createRequestQueue(2);
+const artworkRequestQueue = createRequestQueue(6);
 let songMenuPositionFrameId = 0;
 let cacheDbPromise = null;
 let activeLibraryCacheScope = "";
@@ -996,7 +996,9 @@ async function loadTextureFromBlob(blob) {
     }
 }
 
-async function loadArtworkTexture(entry, coverUrl, coverKey) {
+const ARTWORK_SKIPPED_SENTINEL = "__artwork_skipped__";
+
+async function loadArtworkTexture(entry, coverUrl, coverKey, index = NaN) {
     if (!coverUrl) {
         return null;
     }
@@ -1007,8 +1009,14 @@ async function loadArtworkTexture(entry, coverUrl, coverKey) {
             return cachedTexture;
         }
         return artworkRequestQueue.run(async () => {
+            if (Number.isFinite(index)) {
+                const maxKeepDist = getSideCount() + TEXTURE_PRELOAD_EXTRA_COVERS + 4;
+                if (Math.abs(index - state.browseIndex) > maxKeepDist) {
+                    return ARTWORK_SKIPPED_SENTINEL;
+                }
+            }
             try {
-                const response = await fetch(coverUrl, { headers: { accept: "image/*" }, priority: "low" });
+                const response = await fetch(coverUrl, { headers: { accept: "image/*" } });
                 if (response.ok) {
                     const blob = await response.blob();
                     persistArtworkBlob(coverKey, blob);
@@ -1021,7 +1029,16 @@ async function loadArtworkTexture(entry, coverUrl, coverKey) {
                 // Fall back to the image loader below; remote artwork can be CORS-sensitive.
             }
             return loadTexture(coverUrl);
-        }, { priority: () => entry?.key === state.activeEntryKey ? 1 : 0 });
+        }, {
+            priority: () => {
+                if (entry?.key === state.activeEntryKey) return 10000;
+                if (!Number.isFinite(index)) return 0;
+                const dist = Math.abs(index - state.browseIndex);
+                if (dist === 0) return 10000;
+                const visibleRadius = getSideCount() + 2;
+                return dist <= visibleRadius ? 1000 - dist : -dist;
+            },
+        });
     }
     return loadTexture(coverUrl);
 }
@@ -5747,14 +5764,17 @@ function ensureTextureAtIndex(index) {
             ? resolveRadioCoverUrl(entry)
             : Promise.resolve(coverArtUrl(entry, 512));
         loadPromise = coverUrlPromise
-            .then((coverUrl) => coverUrl ? loadArtworkTexture(entry, coverUrl, coverKey) : null)
-            .then((texture) =>
-                texture && texture !== getDefaultTexture()
+            .then((coverUrl) => coverUrl ? loadArtworkTexture(entry, coverUrl, coverKey, index) : null)
+            .then((texture) => {
+                if (texture === ARTWORK_SKIPPED_SENTINEL) {
+                    return ARTWORK_SKIPPED_SENTINEL;
+                }
+                return texture && texture !== getDefaultTexture()
                     ? texture
                     : entry?.kind === "radio"
                         ? createRadioCoverTexture(entry)
-                        : createGeneratedCoverTexture(entry)
-            )
+                        : createGeneratedCoverTexture(entry);
+            })
             .catch(() =>
                 entry?.kind === "radio"
                     ? createRadioCoverTexture(entry)
@@ -5769,6 +5789,9 @@ function ensureTextureAtIndex(index) {
     }
 
     return loadPromise.then((texture) => {
+        if (!texture || texture === ARTWORK_SKIPPED_SENTINEL) {
+            return null;
+        }
         rememberTextureForEntry(entry, texture);
         if (browseEntries[index]?.key !== entryKey) {
             return null;
