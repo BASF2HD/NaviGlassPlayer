@@ -169,6 +169,7 @@ const elements = {
     drawerFavouriteIconPath: document.getElementById("drawer-favourite-icon-path"),
     songsTableWrap: document.querySelector("#songs-drawer .songs-table-wrap"),
     songsTableBody: document.getElementById("songs-table-body"),
+    songDrawerContextMenu: document.getElementById("song-drawer-context-menu"),
     songInfoModal: document.getElementById("song-info-modal"),
     songInfoCard: document.querySelector("#song-info-modal .song-info-card"),
     songInfoContent: document.getElementById("song-info-content"),
@@ -6485,6 +6486,9 @@ function updateSongsDrawerPlaybackState() {
 function renderSongsDrawer() {
     const context = state.drawerContext;
     const items = context.items || [];
+    const menu = elements.songDrawerContextMenu;
+    menu.classList.add("hidden");
+    menu.innerHTML = "";
     elements.songsDrawerEyebrow.textContent = context.loading ? "Loading..." : "Tracks";
     const drawerTitle = albumTitleWithYear(context.title, context.albumYear);
     const drawerYear = drawerTitle.match(/\((?:19|20)\d{2}\)$/)?.[0] || "";
@@ -6559,9 +6563,6 @@ function renderSongsDrawer() {
             const isCurrent = track?.id && state.currentTrack?.id === track.id;
             const isSelected = state.drawerSelectionIndex === rowIndex;
             const menuOpen = state.activeSongMenuIndex === rowIndex;
-            const playlistPickerOpen = menuOpen && state.activeSongMenuMode === "playlist-picker";
-            const canRemoveFromPlaylist = Boolean(state.drawerContext.playlistId);
-            const subject = { type: "song", track };
             const displayNr = resolveDrawerDisplayNumber({
                 trackNo: track?.trackNo,
                 rowIndex,
@@ -6579,20 +6580,8 @@ function renderSongsDrawer() {
                     </span>
                 `
                 : escapeHtml(String(displayNr));
-            const menuHtml = `
-                <div class="song-context-menu${playlistPickerOpen ? " is-playlist-picker" : ""}">
-                    ${renderSharedActionMenuContent(subject, {
-                        mode: state.activeSongMenuMode,
-                        actionAttr: "data-action",
-                        backAction: "back-song-menu",
-                        rowIndex,
-                        canRemoveFromContext: canRemoveFromPlaylist,
-                    })}
-                </div>
-            `;
-
             return `
-                <tr class="${[isCurrent ? "is-current" : "", isSelected ? "is-keyboard-selected" : "", menuOpen ? "is-menu-open" : ""].filter(Boolean).join(" ")}" data-song-index="${rowIndex}" aria-selected="${isSelected}" ${isCurrent ? 'aria-current="true"' : ""}>
+                <tr class="${[isCurrent ? "is-current" : "", isSelected ? "is-keyboard-selected" : ""].filter(Boolean).join(" ")}" data-song-index="${rowIndex}" aria-selected="${isSelected}" ${isCurrent ? 'aria-current="true"' : ""}>
                     <td class="song-row-nr">${rowNumberHtml}</td>
                     <td class="song-row-title-cell">
                         <button class="song-row-title-wrap" data-action="play-song" data-index="${rowIndex}">
@@ -6601,31 +6590,39 @@ function renderSongsDrawer() {
                         </button>
                     </td>
                     <td class="song-row-duration">${track?.duration ? formatClock(track.duration) : "--:--"}</td>
-                    <td class="song-row-actions ${menuOpen ? "is-menu-open" : ""}">
+                    <td class="song-row-actions">
                         <div class="song-row-actions-inner">
                             <button class="song-fav-btn ${track?.starred ? "is-active" : ""}" data-action="toggle-favourite" data-index="${rowIndex}" aria-label="${track?.starred ? "Remove song favourite" : "Favourite song"}" aria-pressed="${track?.starred ? "true" : "false"}" title="${track?.starred ? "Remove song favourite" : "Favourite song"}">
                                 <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
                                     <path fill="currentColor" d="${track?.starred ? HEART_ICON_FILLED_PATH : HEART_ICON_OUTLINE_PATH}"/>
                                 </svg>
                             </button>
-                            <button class="song-menu-btn" data-action="toggle-song-menu" data-index="${rowIndex}" aria-label="Song actions">
+                            <button class="song-menu-btn" data-action="toggle-song-menu" data-index="${rowIndex}" aria-label="Song actions" aria-controls="song-drawer-context-menu" aria-expanded="${menuOpen}">
                                 <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
                                     <path fill="currentColor" d="M12 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4zm0 7a2 2 0 1 0 0-4 2 2 0 0 0 0 4z"/>
                                 </svg>
                             </button>
                         </div>
-                        ${
-                            menuOpen
-                                ? menuHtml
-                                : ""
-                        }
                     </td>
                 </tr>
             `;
         })
         .join("");
 
-    scheduleActiveSongMenuPosition();
+    const activeItem = items[state.activeSongMenuIndex];
+    if (state.drawerOpen && activeItem) {
+        menu.classList.toggle("is-playlist-picker", state.activeSongMenuMode === "playlist-picker");
+        menu.innerHTML = renderSharedActionMenuContent({ type: "song", track: activeItem.track }, {
+            mode: state.activeSongMenuMode,
+            actionAttr: "data-action",
+            backAction: "back-song-menu",
+            rowIndex: state.activeSongMenuIndex,
+            canRemoveFromContext: Boolean(context.playlistId),
+        });
+        menu.style.visibility = "hidden";
+        menu.classList.remove("hidden");
+        scheduleActiveSongMenuPosition();
+    }
 }
 
 function scheduleActiveSongMenuPosition() {
@@ -6639,40 +6636,45 @@ function scheduleActiveSongMenuPosition() {
 }
 
 function positionActiveSongMenu() {
-    const menu = elements.songsTableBody.querySelector(
-        ".song-row-actions.is-menu-open > .song-context-menu"
+    const menu = elements.songDrawerContextMenu;
+    if (menu.classList.contains("hidden")) {
+        return;
+    }
+    const anchor = elements.songsTableBody.querySelector(
+        `[data-song-index="${state.activeSongMenuIndex}"] .song-row-actions`
     );
-    if (!menu) {
+    const hostRect = elements.songsTableWrap.getBoundingClientRect();
+    const anchorRect = anchor?.getBoundingClientRect();
+    if (!anchorRect || anchorRect.bottom <= hostRect.top || anchorRect.top >= hostRect.bottom) {
+        menu.style.visibility = "hidden";
         return;
     }
 
-    const anchor = menu.closest(".song-row-actions");
-    const scrollHost = menu.closest(".songs-table-wrap");
-    if (!anchor || !scrollHost) {
-        return;
-    }
-
-    menu.classList.remove("opens-up");
     menu.style.removeProperty("max-height");
-
-    const hostRect = scrollHost.getBoundingClientRect();
-    const anchorRect = anchor.getBoundingClientRect();
-    const menuRect = menu.getBoundingClientRect();
-    const configuredMaxHeight = Number.parseFloat(window.getComputedStyle(menu).maxHeight);
-    const desiredHeight = Math.min(
-        menu.scrollHeight,
-        Number.isFinite(configuredMaxHeight) ? configuredMaxHeight : menu.scrollHeight
-    );
+    const style = window.getComputedStyle(menu);
+    const padding = 8;
+    const gap = Number.parseFloat(style.getPropertyValue("--context-menu-offset")) || 6;
+    const menuHeight = menu.getBoundingClientRect().height;
     const placement = resolveVerticalMenuPlacement({
         hostTop: hostRect.top,
         hostBottom: hostRect.bottom,
-        anchorTop: anchorRect.top,
-        anchorBottom: anchorRect.bottom,
-        menuHeight: Math.max(menuRect.height, desiredHeight),
+        anchorTop: Math.max(anchorRect.top, hostRect.top + padding),
+        anchorBottom: Math.min(anchorRect.bottom, hostRect.bottom - padding),
+        menuHeight,
+        padding,
     });
-
-    menu.classList.toggle("opens-up", placement.opensUp);
-    menu.style.maxHeight = `${Math.max(40, Math.floor(placement.availableHeight))}px`;
+    menu.style.maxHeight = `${Math.min(menuHeight, placement.availableHeight)}px`;
+    const menuRect = menu.getBoundingClientRect();
+    const drawer = elements.songsDrawer;
+    const drawerRect = drawer.getBoundingClientRect();
+    const left = clamp(anchorRect.left - menuRect.width - gap,
+        hostRect.left + padding, hostRect.right - menuRect.width - padding);
+    const top = placement.opensUp
+        ? Math.min(anchorRect.bottom, hostRect.bottom - padding) - menuRect.height
+        : Math.max(anchorRect.top, hostRect.top + padding);
+    menu.style.left = `${left - drawerRect.left - drawer.clientLeft}px`;
+    menu.style.top = `${top - drawerRect.top - drawer.clientTop}px`;
+    menu.style.visibility = "visible";
 }
 
 function buildSongInfoRows(track, index) {
@@ -10560,7 +10562,7 @@ function setupInput() {
             setSongsDrawerOpen(false);
         }
 
-        if (state.activeSongMenuIndex !== null && !event.target.closest?.(".song-row-actions")) {
+        if (state.activeSongMenuIndex !== null && !event.target.closest?.(".song-row-actions, .song-drawer-context-menu")) {
             state.activeSongMenuIndex = null;
             state.activeSongMenuMode = "actions";
             renderSongsDrawer();
