@@ -42,11 +42,27 @@ function fixture({ cached = false, sort = "year-desc" } = {}) {
     runInNewContext([
         section("function albumShelfGroupKey(", "function normalizeArtistOptions("),
         section("function browseSortText(", "function sortDrawerItemsAtoZ("),
+        section("function normalizeIdentityText(", "function isUnknownAlbumTitle("),
+        section("function normalizeSearchText(", "function applyCoverEntries("),
         section("function appendBrowseEntries(", "function beginProgressiveAlbumLoad("),
         section("async function reloadBrowseEntries(", "function getCurrentBrowseEntry("),
     ].join("\n"), context);
     return context;
 }
+
+test("search ranks exact, title-prefix, word-prefix and embedded matches across result types", () => {
+    const context = fixture();
+    const entries = [
+        { kind: "album", title: "Dasavathaaram" },
+        { kind: "song", title: "Vallamai Thaaraayo" },
+        { kind: "radio", title: "Thaarai Radio" },
+        { kind: "song", title: "Thaar" },
+        { kind: "album", title: "Archive", artist: "Thaar" },
+    ];
+    const matches = context.filterLocalSearchEntries(entries, "THAAR");
+    const titles = Array.from(context.sortSearchEntries(matches, "THAAR"), (entry) => entry.title);
+    assert.deepEqual(titles, ["Thaar", "Thaarai Radio", "Vallamai Thaaraayo", "Dasavathaaram", "Archive"]);
+});
 
 for (const cached of [false, true]) {
     for (const [sort, expected] of [

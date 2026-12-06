@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { runInNewContext } from "node:vm";
-import { metadataText, readMusicMetadata, commonAlbumYear, albumTitleWithYear } from "../public/music-metadata.js";
+import { metadataText, readMusicMetadata, commonAlbumYear, albumTitleWithYear, readRadioStreamMetadata } from "../public/music-metadata.js";
 
 const source = await readFile(new URL("../public/app.js", import.meta.url), "utf8");
 const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end));
@@ -20,7 +20,7 @@ function fixture() {
         state: { detailsCache: new Map() },
     };
     runInNewContext([
-        section("function normalizeAlbum(", "function inferStreamSuffix("),
+        section("function normalizeAlbum(", "function hashText("),
         section("function buildSongInfoRows(", "async function resolveAlbumInfoDetails("),
         section("function normalizeComposerOptions(", "async function ensureComposerOptions("),
         section("async function ensureAlbumDetails(", "function albumDetailIdsForEntry("),
@@ -29,6 +29,29 @@ function fixture() {
     ].join("\n"), context);
     return context;
 }
+
+test("radio format and bitrate use supplied stream metadata", () => {
+    assert.deepEqual(readRadioStreamMetadata({
+        codec: "audio/aacp; charset=utf-8",
+        bitRate: 96,
+        streamUrl: "https://station.example/stream",
+    }, "Station (128k)"), { title: "Station", suffix: "AAC+", bitRate: 96 });
+});
+
+test("radio display extracts a labelled bitrate and recognizes HLS", () => {
+    assert.deepEqual(readRadioStreamMetadata({
+        codec: "UNKNOWN",
+        streamUrl: "https://station.example/radio.m3u8?quality=1",
+    }, "BBC Radio 6 Music (128k)"), { title: "BBC Radio 6 Music", suffix: "HLS", bitRate: 128 });
+});
+
+test("radio metadata preserves a station name and omits unknown values", () => {
+    assert.deepEqual(readRadioStreamMetadata({
+        codec: "UNKNOWN",
+        bitRate: 0,
+        streamUrl: "https://station.example/live",
+    }, "Example Radio (London)"), { title: "Example Radio (London)", suffix: "", bitRate: 0 });
+});
 
 test("playing and browsed songs show track artist alone, then album and year", () => {
     const context = fixture();

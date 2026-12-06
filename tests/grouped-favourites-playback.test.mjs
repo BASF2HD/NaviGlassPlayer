@@ -45,7 +45,7 @@ async function fixture(tracks) {
     };
     runInNewContext([
         section("async function buildAlbumGroupEntries(", "function groupAlbumEntriesByTitle("),
-        section("function browseSortText(", "function entryMatchesSearch("),
+        section("function browseSortText(", "function normalizeSearchText("),
         section("async function getDrawerContextForEntry(", "async function ensureDrawerContext("),
         section("function trackIdentityMatches(", "function syncBrowseToTrack("),
         section("async function getPlaybackContextForEntry(", "async function playTrackList("),

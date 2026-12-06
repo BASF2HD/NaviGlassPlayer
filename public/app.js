@@ -31,7 +31,7 @@ import { audioStreamParams, isTimeInRanges, needsSeekRecovery, streamElapsed, st
 import { browserPlaybackProfile, createPlaybackDecisions, decisionStreamParams } from "./navidrome-playback.js?v=2";
 import { normalizeRepeatMode, nextRepeatMode, buildPlaybackOrder, playbackStep, samePlaybackQueue } from "./playback-order.js?v=1";
 import { createAudioOutputSettings } from "./audio-output.js?v=1";
-import { metadataText, readMusicMetadata, commonAlbumYear, albumTitleWithYear } from "./music-metadata.js?v=3";
+import { metadataText, readMusicMetadata, commonAlbumYear, albumTitleWithYear, readRadioStreamMetadata } from "./music-metadata.js?v=4";
 import { createRequestQueue } from "./request-queue.js?v=1";
 
 const STORAGE_KEY = "naviglassplayer-settings";
@@ -299,6 +299,7 @@ function getAutoCaptionFontSizes(viewW, viewH) {
 
 let albumInfoFontScale = initialSettings.fontScale;
 let captionFontMode = "auto";
+let windowedAutoCaptionSizes = null;
 let captionFontSizes = (() => {
     try {
         const saved = JSON.parse(window.localStorage.getItem("naviglassplayer-caption-font-sizes") || "null");
@@ -347,10 +348,11 @@ let drawerLoadId = 0;
 let progressiveAlbumLoad = null;
 let searchTimerId = 0;
 let searchLoadId = 0;
-let searchBaseLoadId = 0;
-let searchBaseEntries = [];
-let searchBaseTextures = new Map();
-let searchBaseMode = BROWSE_MODE.ALBUM;
+let searchBase = null;
+let savedRadioStationsLoadId = 0;
+let radioNowPlayingTitle = "";
+let radioNowPlayingTimer = 0;
+let radioNowPlayingRequest = null;
 let lastSearchClickIndex = -1;
 let lastSearchClickAt = 0;
 let streamRecoveryAttempts = 0;
@@ -381,7 +383,9 @@ let playlistMembershipCache = new Map();
 let playlistMembershipLoadPromises = new Map();
 let playlistDetailsLoadPromises = new Map();
 let pendingFavouriteMutations = new Set();
-let radioCoverLookupPromises = new Map();
+let radioDirectoryLookups = new Map();
+const radioArtworkSaves = new Map();
+const generatedRadioTextures = new WeakSet();
 let browseEntryCache = new Map();
 let activeBrowseEntryCacheKey = "";
 let coverTextureCache = new Map();
@@ -616,15 +620,16 @@ function loadSettings() {
 }
 
 function saveSettings() {
+    const browseMode = searchBase?.mode ?? state.browseMode;
     state.settings.fontScale = albumInfoFontScale;
-    state.settings.viewMode = state.browseMode === BROWSE_MODE.SEARCH ? BROWSE_MODE.ALBUM : state.browseMode;
+    state.settings.viewMode = browseMode;
     state.settings.moreMode = normalizeMoreMode(
         [
             BROWSE_MODE.YEAR,
             BROWSE_MODE.GENRE,
             BROWSE_MODE.RADIO,
-        ].includes(state.browseMode)
-            ? state.browseMode
+        ].includes(browseMode)
+            ? browseMode
             : ""
     );
     state.settings.albumBrowseScope = state.settings.albumBrowseScope === "favourite" ? "favourite" : "all";
@@ -767,7 +772,10 @@ function getEntryCoverCacheKey(entry, size = 512) {
         return "";
     }
     if (entry.kind === "radio") {
-        const radioId = pickText(entry.streamUrl, entry.externalUuid, entry.id, entry.title, entry.key);
+        const radioId = pickText(radioStationStreamIdentity(entry), entry.externalUuid, entry.id, entry.title, entry.key);
+        if (entry.coverArt) {
+            return `radio-cover:${radioId}:${entry.coverArt}:${size}`;
+        }
         return radioId ? `radio:${radioId}:${size}` : "";
     }
     const id = pickText(entry.coverArt, entry.albumId, entry.id, entry.key);
@@ -783,7 +791,7 @@ function getTextureLookupKeys(entry, size = 512) {
 
 function rememberTextureForEntry(entry, texture, size = 512) {
     const key = getEntryCoverCacheKey(entry, size);
-    if (!key || !texture) {
+    if (!key || !texture || generatedRadioTextures.has(texture)) {
         return;
     }
     coverTextureCache.delete(key);
@@ -825,7 +833,7 @@ function collectTextureLookup(entries, entryTextures) {
     const lookup = new Map();
     entries.forEach((entry, index) => {
         const texture = entryTextures[index];
-        if (!texture) {
+        if (!texture || generatedRadioTextures.has(texture)) {
             return;
         }
         for (const key of getTextureLookupKeys(entry)) {
@@ -925,12 +933,12 @@ function deletePersistentBrowseEntryCaches(mode = "") {
     });
 }
 
-async function getPersistentArtworkBlob(coverKey) {
+async function getPersistentArtworkBlob(coverKey, scope = getLibraryCacheScope()) {
     if (!coverKey) {
         return null;
     }
     const record = await runCacheStore(ARTWORK_CACHE_STORE, "readonly", (store) =>
-        requestToPromise(store.get(scopedCacheKey(coverKey)))
+        requestToPromise(store.get(`${scope}::${coverKey}`))
     );
     if (record) {
         void runCacheStore(ARTWORK_CACHE_STORE, "readwrite", (store) => {
@@ -941,15 +949,14 @@ async function getPersistentArtworkBlob(coverKey) {
     return record?.blob || null;
 }
 
-function persistArtworkBlob(coverKey, blob) {
+function persistArtworkBlob(coverKey, blob, scope = getLibraryCacheScope()) {
     if (!coverKey || !blob || !String(blob.type || "").startsWith("image/")) {
         return;
     }
-    const scope = getLibraryCacheScope();
     persistentArtworkWriteCount += 1;
-    void runCacheStore(ARTWORK_CACHE_STORE, "readwrite", (store) => {
+    const saved = runCacheStore(ARTWORK_CACHE_STORE, "readwrite", (store) => {
         store.put({
-            scopedKey: scopedCacheKey(coverKey),
+            scopedKey: `${scope}::${coverKey}`,
             scope,
             coverKey,
             blob,
@@ -961,6 +968,7 @@ function persistArtworkBlob(coverKey, blob) {
     if (persistentArtworkWriteCount % 75 === 0) {
         void prunePersistentArtworkCache();
     }
+    return saved;
 }
 
 async function prunePersistentArtworkCache() {
@@ -999,49 +1007,70 @@ async function loadTextureFromBlob(blob) {
 
 const ARTWORK_SKIPPED_SENTINEL = "__artwork_skipped__";
 
-async function loadArtworkTexture(entry, coverUrl, coverKey, index = NaN) {
+async function fetchArtworkBlob(coverUrl) {
+    try {
+        const response = await fetch(coverUrl, { headers: { accept: "image/*" } });
+        if (response.ok) {
+            const blob = await response.blob();
+            return blob.type.startsWith("image/") ? blob : null;
+        }
+    } catch {
+        // The image loader can still handle artwork without fetch access.
+    }
+    return null;
+}
+
+async function fetchCoverTexture(coverUrl, coverKey, scope) {
     if (!coverUrl) {
         return null;
     }
-    if (entry?.kind !== "radio") {
-        const cachedBlob = await getPersistentArtworkBlob(coverKey);
-        const cachedTexture = await loadTextureFromBlob(cachedBlob);
-        if (cachedTexture && cachedTexture !== getDefaultTexture()) {
-            return cachedTexture;
+    const blob = await fetchArtworkBlob(coverUrl);
+    const texture = await loadTextureFromBlob(blob);
+    if (texture && texture !== getDefaultTexture()) {
+        if (coverKey) {
+            void persistArtworkBlob(coverKey, blob, scope);
         }
-        return artworkRequestQueue.run(async () => {
-            if (Number.isFinite(index)) {
-                const maxKeepDist = getSideCount() + TEXTURE_PRELOAD_EXTRA_COVERS + 4;
-                if (Math.abs(index - state.browseIndex) > maxKeepDist) {
-                    return ARTWORK_SKIPPED_SENTINEL;
-                }
-            }
-            try {
-                const response = await fetch(coverUrl, { headers: { accept: "image/*" } });
-                if (response.ok) {
-                    const blob = await response.blob();
-                    persistArtworkBlob(coverKey, blob);
-                    const texture = await loadTextureFromBlob(blob);
-                    if (texture && texture !== getDefaultTexture()) {
-                        return texture;
-                    }
-                }
-            } catch {
-                // Fall back to the image loader below; remote artwork can be CORS-sensitive.
-            }
-            return loadTexture(coverUrl);
-        }, {
-            priority: () => {
-                if (entry?.key === state.activeEntryKey) return 10000;
-                if (!Number.isFinite(index)) return 0;
-                const dist = Math.abs(index - state.browseIndex);
-                if (dist === 0) return 10000;
-                const visibleRadius = getSideCount() + 2;
-                return dist <= visibleRadius ? 1000 - dist : -dist;
-            },
-        });
+        return texture;
     }
     return loadTexture(coverUrl);
+}
+
+async function loadArtworkTexture(entry, coverKey, index = NaN) {
+    const scope = getLibraryCacheScope();
+    const pending = radioArtworkSaves.get(`${scope}::${coverKey}`);
+    if (pending) {
+        await pending;
+    }
+    const cachedBlob = await getPersistentArtworkBlob(coverKey, scope);
+    const cachedTexture = await loadTextureFromBlob(cachedBlob);
+    if (cachedTexture && cachedTexture !== getDefaultTexture()) {
+        return cachedTexture;
+    }
+    return artworkRequestQueue.run(async () => {
+        if (Number.isFinite(index)) {
+            const maxKeepDist = getSideCount() + TEXTURE_PRELOAD_EXTRA_COVERS + 4;
+            if (Math.abs(index - state.browseIndex) > maxKeepDist) {
+                return ARTWORK_SKIPPED_SENTINEL;
+            }
+        }
+        if (entry.kind !== "radio" || entry.coverArt) {
+            const texture = await fetchCoverTexture(coverArtUrl(entry, 512), coverKey, scope);
+            if (entry.kind !== "radio" || (texture && texture !== getDefaultTexture())) {
+                return texture;
+            }
+        }
+        const coverUrl = await resolveRadioCoverUrl(entry);
+        return fetchCoverTexture(coverUrl, entry.coverArt ? "" : coverKey, scope);
+    }, {
+        priority: () => {
+            if (entry.key === state.activeEntryKey) return 10000;
+            if (!Number.isFinite(index)) return 0;
+            const dist = Math.abs(index - state.browseIndex);
+            if (dist === 0) return 10000;
+            const visibleRadius = getSideCount() + 2;
+            return dist <= visibleRadius ? 1000 - dist : -dist;
+        },
+    });
 }
 
 function formatSongCount(count) {
@@ -1499,16 +1528,6 @@ function normalizeTrack(track, options = {}) {
     };
 }
 
-function inferStreamSuffix(streamUrl) {
-    try {
-        const extension = new URL(streamUrl).pathname.split(".").pop();
-        return extension && extension.length <= 5 ? extension : "";
-    } catch {
-        const extension = String(streamUrl || "").split("?")[0].split(".").pop();
-        return extension && extension.length <= 5 ? extension : "";
-    }
-}
-
 function hashText(value) {
     let hash = 2166136261;
     for (const char of String(value || "")) {
@@ -1706,28 +1725,27 @@ function createRadioCoverTexture(station) {
     ctx.font = "700 22px system-ui, -apple-system, BlinkMacSystemFont, sans-serif";
     ctx.fillText(genre.toUpperCase(), size / 2, 474);
 
-    return textureFromCanvas(canvas);
+    const texture = textureFromCanvas(canvas);
+    generatedRadioTextures.add(texture);
+    return texture;
 }
 
 function normalizeRadioStation(station, index = 0) {
-    const id = String(station.id || station.streamUrl || station.name || index);
-    const title = pickText(station.name, `Radio ${index + 1}`);
+    const id = String(station.id || station.streamUrl || station.name || station.title || index);
+    const { title, suffix, bitRate } = readRadioStreamMetadata(station, pickText(station.name, station.title, `Radio ${index + 1}`));
     const stream = pickText(station.streamUrl);
     const homePage = pickText(station.homePageUrl, station.homepageUrl);
-    const rawSuffix = pickText(station.suffix, station.codec, station.contentType, inferStreamSuffix(stream));
-    const suffix = rawSuffix.toLocaleUpperCase() === "UNKNOWN" ? "" : rawSuffix;
-    const bitRate = Number(station.bitRate || station.bitrate || station.bitRateKbps || 0);
     const genre = pickText(station.genre, station.tags, station.category, "Radio");
     return {
         kind: "radio",
         key: `radio:${id}`,
         id,
         title,
-        subtitle: homePage || "Internet radio",
+        subtitle: "Live radio",
         artist: title,
         album: "Radio",
         albumId: "",
-        coverArt: "",
+        coverArt: pickText(station.coverArt),
         duration: 0,
         trackNo: index + 1,
         bitRate,
@@ -1745,7 +1763,10 @@ function normalizeRadioStation(station, index = 0) {
         artistContext: "",
         drawerAlbumId: "",
         streamUrl: stream,
+        originalStreamUrl: pickText(station.originalStreamUrl),
         previewUrl: pickText(station.previewUrl),
+        metadataUrl: String(station.metadataUrl || "").startsWith("/api/radio/now-playing?token=")
+            ? station.metadataUrl : "",
         iconUrl: pickText(station.iconUrl),
         homePageUrl: homePage,
         favicon: pickText(station.favicon, station.artUrl),
@@ -2660,26 +2681,35 @@ async function fetchStarredAlbums() {
 }
 
 async function fetchRadioStations() {
+    const requestId = ++savedRadioStationsLoadId;
     const payload = await fetchJson("/rest/getInternetRadioStations.view");
     const stations = ensureArray(payload.internetRadioStations?.internetRadioStation)
         .map(normalizeRadioStation)
         .filter((station) => station.streamUrl);
-    state.savedRadioStations = stations;
+    if (requestId === savedRadioStationsLoadId) {
+        state.savedRadioStations = stations;
+    }
     return stations;
 }
 
-async function ensureSavedRadioStations(force = false) {
-    if (!force && state.savedRadioStations.length) {
-        return state.savedRadioStations;
+function radioStationStreamIdentity(entry) {
+    const streamUrl = pickText(entry?.streamUrl);
+    try {
+        const url = new URL(streamUrl);
+        url.hash = "";
+        return url.href;
+    } catch {
+        return streamUrl;
     }
-    return fetchRadioStations();
 }
 
-function isRadioStationSaved(entry) {
-    const streamUrl = normalizeIdentityText(entry?.streamUrl);
-    return Boolean(streamUrl) && state.savedRadioStations.some(
-        (station) => normalizeIdentityText(station.streamUrl) === streamUrl
-    );
+function getSavedRadioStation(entry, stations = state.savedRadioStations) {
+    const streamUrl = radioStationStreamIdentity(entry);
+    return streamUrl && stations.find((station) => radioStationStreamIdentity(station) === streamUrl);
+}
+
+function radioStationMutationKey(entry) {
+    return `radio:${radioStationStreamIdentity(entry)}`;
 }
 
 async function fetchCommunityRadioStations(query, streamUrl = "", { limit = 60, offset = 0 } = {}) {
@@ -2705,48 +2735,97 @@ async function fetchCommunityRadioStations(query, streamUrl = "", { limit = 60, 
     };
 }
 
-async function resolveRadioCoverUrl(entry) {
-    if (entry?.iconUrl) {
-        return entry.iconUrl;
-    }
-    const key = normalizeIdentityText(entry?.streamUrl || entry?.title);
+function findRadioDirectoryDetails(entry) {
+    const key = radioStationStreamIdentity(entry);
     if (!key) {
-        return "";
+        return Promise.resolve(null);
     }
-    if (radioCoverLookupPromises.has(key)) {
-        return radioCoverLookupPromises.get(key);
+    const pending = radioDirectoryLookups.get(key);
+    if (pending) {
+        return pending;
     }
 
     const lookup = fetchCommunityRadioStations(entry.title, entry.streamUrl, { limit: 20 })
         .then(({ stations }) => {
-            const streamUrl = normalizeIdentityText(entry.streamUrl);
-            const title = normalizeIdentityText(entry.title);
-            const match = stations.find((station) =>
-                streamUrl && normalizeIdentityText(station.streamUrl) === streamUrl
-            ) || stations.find((station) =>
-                title && normalizeIdentityText(station.title) === title
+            const matches = stations.filter((station) =>
+                radioStationStreamIdentity(station) === key ||
+                radioStationStreamIdentity({ streamUrl: station.originalStreamUrl }) === key
             );
-            if (match?.iconUrl) {
-                entry.iconUrl = match.iconUrl;
-                entry.favicon = match.favicon || entry.favicon;
-                return match.iconUrl;
-            }
-            return "";
+            const exact = matches[0];
+            const title = normalizeIdentityText(entry.title);
+            const artwork = matches.find((station) => station.iconUrl) || stations.find(
+                (station) => station.iconUrl && normalizeIdentityText(station.title) === title
+            );
+            return { exact, artwork };
         })
-        .catch(() => "")
+        .catch(() => null)
         .finally(() => {
-            radioCoverLookupPromises.delete(key);
+            if (radioDirectoryLookups.get(key) === lookup) {
+                radioDirectoryLookups.delete(key);
+            }
         });
-    radioCoverLookupPromises.set(key, lookup);
+    radioDirectoryLookups.set(key, lookup);
     return lookup;
+}
+
+async function enrichRadioStation(entry) {
+    const details = await findRadioDirectoryDetails(entry);
+    if (!details) {
+        return;
+    }
+    const { exact, artwork } = details;
+    entry.iconUrl ||= artwork?.iconUrl || "";
+    entry.favicon ||= artwork?.favicon || "";
+    if (!exact) {
+        return;
+    }
+    entry.suffix = exact.suffix || entry.suffix;
+    entry.bitRate = exact.bitRate || entry.bitRate;
+    entry.homePageUrl ||= exact.homePageUrl;
+    entry.metadataUrl ||= exact.metadataUrl;
+    if (entry === state.currentTrack) {
+        updateNowPlayingMeta(entry);
+        void startRadioNowPlaying();
+    }
+    if (entry === state.currentTrack || entry === getCurrentBrowseEntry()) {
+        updateBrowseSummary();
+    }
+    if (state.drawerOpen && state.drawerContext.items.some(({ track }) => track === entry)) {
+        renderSongsDrawer();
+    }
+}
+
+async function resolveRadioCoverUrl(entry) {
+    if (!entry.iconUrl) {
+        await enrichRadioStation(entry);
+    }
+    return entry.iconUrl;
+}
+
+function saveRadioSearchArtwork(entry) {
+    if (!entry.iconUrl) {
+        return;
+    }
+    const scope = getLibraryCacheScope();
+    const coverKey = getEntryCoverCacheKey(entry);
+    const key = `${scope}::${coverKey}`;
+    if (radioArtworkSaves.has(key)) {
+        return;
+    }
+    const saving = fetchArtworkBlob(entry.iconUrl)
+        .then((blob) => persistArtworkBlob(coverKey, blob, scope))
+        .catch(() => null)
+        .finally(() => radioArtworkSaves.delete(key));
+    radioArtworkSaves.set(key, saving);
 }
 
 async function addRadioStationToNavidrome(entry) {
     if (!entry?.streamUrl) {
         return;
     }
-    await ensureSavedRadioStations(true);
-    if (isRadioStationSaved(entry)) {
+    const stations = await fetchRadioStations();
+    if (getSavedRadioStation(entry, stations)) {
+        saveRadioSearchArtwork(entry);
         flashStatus(`${entry.title} is already saved in Navidrome`, 2400);
         renderSearchPanel();
         return;
@@ -2756,8 +2835,9 @@ async function addRadioStationToNavidrome(entry) {
         name: entry.title,
         homepageUrl: entry.homePageUrl || "",
     });
+    saveRadioSearchArtwork(entry);
     invalidateBrowseEntryCache(BROWSE_MODE.RADIO);
-    await ensureSavedRadioStations(true);
+    await fetchRadioStations();
     renderSearchPanel();
     flashStatus(`Added ${entry.title} to Navidrome`, 2400);
 }
@@ -2771,8 +2851,8 @@ async function removeSavedRadioStation(entry) {
 
     await fetchJson("/rest/deleteInternetRadioStation.view", { id: stationId });
     invalidateBrowseEntryCache(BROWSE_MODE.RADIO);
-    radioCoverLookupPromises.delete(normalizeIdentityText(entry.streamUrl || entry.title));
-    await ensureSavedRadioStations(true);
+    radioDirectoryLookups.delete(radioStationStreamIdentity(entry));
+    await fetchRadioStations();
 
     state.activeSongMenuIndex = null;
     state.activeSongMenuMode = "actions";
@@ -2794,7 +2874,31 @@ async function removeSavedRadioStation(entry) {
     flashStatus(`Removed ${entry.title || "radio station"}`, 2200);
 }
 
-async function fetchSearchEntries(query) {
+async function changeRadioSearchSave(entry, toggle) {
+    const key = radioStationMutationKey(entry);
+    if (pendingFavouriteMutations.has(key)) {
+        return;
+    }
+
+    pendingFavouriteMutations.add(key);
+    renderSearchPanel();
+    try {
+        const savedStation = toggle && getSavedRadioStation(entry);
+        if (savedStation) {
+            await removeSavedRadioStation(savedStation);
+        } else {
+            await addRadioStationToNavidrome(entry);
+        }
+    } catch (error) {
+        console.error(error);
+        flashStatus(`Could not update saved station: ${error.message || error}`, 2800);
+    } finally {
+        pendingFavouriteMutations.delete(key);
+        renderSearchPanel();
+    }
+}
+
+async function fetchSearchEntries(query, albumsOnly) {
     const trimmed = query.trim();
     if (!trimmed) {
         return [];
@@ -2802,10 +2906,13 @@ async function fetchSearchEntries(query) {
     const payload = await fetchJson("/rest/search3.view", {
         query: trimmed,
         albumCount: 80,
-        songCount: 120,
+        songCount: albumsOnly ? 0 : 120,
         artistCount: 0,
     });
     const albums = ensureArray(payload.searchResult3?.album).map(normalizeAlbum);
+    if (albumsOnly) {
+        return albums;
+    }
     const songs = ensureArray(payload.searchResult3?.song).map((track, index) =>
         normalizeTrack(track, {
             source: BROWSE_MODE.SEARCH,
@@ -3057,7 +3164,7 @@ function invalidateLibraryCaches({ persistent = true } = {}) {
     artworkRequestQueue.clear();
     invalidateBrowseEntryCache("", { persistent });
     textureLoadPromises.clear();
-    radioCoverLookupPromises.clear();
+    radioDirectoryLookups.clear();
     playlistMembershipCache.clear();
     playlistMembershipLoadPromises.clear();
     playlistDetailsLoadPromises.clear();
@@ -3614,9 +3721,13 @@ async function reloadBrowseEntries({ preferredKey = null, animate = false, reset
     progressiveAlbumLoad = null;
     let nextBrowseMode = state.browseMode;
     const nextBrowseCacheKey = getBrowseEntryCacheKey(nextBrowseMode);
-    let cachedBrowse = getBrowseEntryCache(nextBrowseCacheKey);
-    if (!cachedBrowse) {
+    const isSavedRadio = nextBrowseMode === BROWSE_MODE.RADIO;
+    let cachedBrowse = isSavedRadio ? null : getBrowseEntryCache(nextBrowseCacheKey);
+    if (!cachedBrowse && !isSavedRadio) {
         cachedBrowse = await getPersistentBrowseEntryCache(nextBrowseCacheKey);
+        if (requestId !== browseLoadId) {
+            return;
+        }
         if (cachedBrowse) {
             browseEntryCache.delete(nextBrowseCacheKey);
             browseEntryCache.set(nextBrowseCacheKey, cachedBrowse);
@@ -3867,12 +3978,17 @@ function getInfoPanelLines() {
     const shouldShowNowPlaying = Boolean(songTitle || albumName) && (!activeEntry || isCenteredOnCurrentTrack);
 
     if (shouldShowNowPlaying) {
+        if (currentTrack?.kind === "radio") {
+            return getRadioInfoPanelLines(currentTrack);
+        }
         return {
             title: songTitle || activeEntry?.title || "Nothing loaded",
-            ...(currentTrack?.kind === "radio"
-                ? { subtitle: formatInfoPanelSubtitle(albumName, trackYear) }
-                : getSongInfoPanelSubtitles(currentTrack, albumName, trackYear)),
+            ...getSongInfoPanelSubtitles(currentTrack, albumName, trackYear),
         };
+    }
+
+    if (activeEntry?.kind === "radio") {
+        return getRadioInfoPanelLines(activeEntry);
     }
 
     if (activeEntry?.kind === "song") {
@@ -3893,6 +4009,16 @@ function getInfoPanelLines() {
 
     return {
         ...getEmptyBrowseLines(),
+    };
+}
+
+function getRadioInfoPanelLines(station) {
+    const details = formatRadioStreamDetails(station) || "Live radio";
+    const nowPlaying = station === state.currentTrack && playbackState.playing && radioNowPlayingTitle;
+    return {
+        title: station.title,
+        subtitle: nowPlaying || details,
+        albumSubtitle: nowPlaying ? details : null,
     };
 }
 
@@ -4794,10 +4920,11 @@ function renderBrowseMenus() {
 }
 
 function getActiveBrowseMenu() {
-    if (state.browseMode === BROWSE_MODE.PLAYLIST) {
+    const mode = searchBase?.mode ?? state.browseMode;
+    if (mode === BROWSE_MODE.PLAYLIST) {
         return BROWSE_MODE.PLAYLIST;
     }
-    if (state.browseMode === BROWSE_MODE.ALBUM_ARTIST || state.browseMode === BROWSE_MODE.COMPOSER) {
+    if (mode === BROWSE_MODE.ALBUM_ARTIST || mode === BROWSE_MODE.COMPOSER) {
         return BROWSE_MODE.ARTIST;
     }
     if ([
@@ -4806,10 +4933,10 @@ function getActiveBrowseMenu() {
         BROWSE_MODE.RATING,
         BROWSE_MODE.STARRED,
         BROWSE_MODE.RADIO,
-    ].includes(state.browseMode)) {
+    ].includes(mode)) {
         return "more";
     }
-    return state.browseMode;
+    return mode;
 }
 
 function escapeHtml(value) {
@@ -4844,6 +4971,13 @@ function formatBitrate(value) {
         return "Unknown";
     }
     return `${Math.round(numeric)} kbps`;
+}
+
+function formatRadioStreamDetails(station) {
+    return [
+        station.suffix,
+        station.bitRate > 0 ? formatBitrate(station.bitRate) : "",
+    ].filter(Boolean).join(" · ");
 }
 
 function browseSortText(entry) {
@@ -4950,29 +5084,49 @@ function sortDrawerItemsByTrackNumber(items) {
     });
 }
 
-function entryMatchesSearch(entry, query) {
-    const haystack = [
-        entry?.title,
-        entry?.artist,
-        entry?.album,
-        entry?.subtitle,
-        entry?.genre,
-        entry?.year,
-    ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-    return haystack.includes(query.toLowerCase());
+function normalizeSearchText(value) {
+    return normalizeIdentityText(value).normalize("NFC")
+        .replace(/[^\p{L}\p{N}\p{M}]+/gu, " ").trim();
 }
 
-function applySearchEntries(entries, previousTextures = new Map()) {
-    browseEntries = sortBrowseEntriesAtoZ(entries);
+function filterLocalSearchEntries(entries, query) {
+    const match = normalizeSearchText(query);
+    return entries.filter((entry) => {
+        const text = [entry.title, entry.artist, entry.album, entry.subtitle, entry.genre, entry.year]
+            .filter(Boolean).join(" ");
+        return match ? normalizeSearchText(text).includes(match)
+            : normalizeIdentityText(text).includes(normalizeIdentityText(query));
+    });
+}
+
+function sortSearchEntries(entries, query) {
+    const match = normalizeSearchText(query);
+    if (!match) {
+        return sortBrowseEntriesAtoZ(entries);
+    }
+    const rank = (entry) => {
+        const title = normalizeSearchText(entry.title);
+        if (title === match) return 0;
+        if (title.startsWith(match)) return 1;
+        if (title.includes(` ${match}`)) return 2;
+        return title.includes(match) ? 3 : 4;
+    };
+    return entries
+        .map((entry) => ({ entry, rank: rank(entry) }))
+        .sort((left, right) => left.rank - right.rank || compareBrowseEntriesAtoZ(left.entry, right.entry))
+        .map(({ entry }) => entry);
+}
+
+function applyCoverEntries(entries, previousTextures = new Map(), preferredKey = null) {
+    browseEntries = entries;
     textures = buildTexturesForEntries(browseEntries, previousTextures);
-    state.browseIndex = 0;
-    state.activeEntryKey = browseEntries[0]?.key || null;
+    const index = Math.max(0, browseEntries.findIndex((entry) => entry.key === preferredKey));
+    state.pendingBrowseIndex = null;
+    state.browseIndex = index;
+    state.activeEntryKey = browseEntries[index]?.key || null;
     setAlbumData(browseEntries.map((_, index) => textures[index] || getDefaultTexture()));
-    ensureTextures();
-    jumpTo(0);
+    ensureTextures(index);
+    jumpTo(index);
     updateUI();
     renderBrowseMenus();
     renderSearchPanel();
@@ -4984,9 +5138,12 @@ function presentRadioPreview(entry) {
         return;
     }
     progressiveAlbumLoad = null;
+    ++browseLoadId;
+    activeBrowseEntryCacheKey = "";
     state.browseMode = BROWSE_MODE.RADIO;
     state.activeMorePanel = "radio";
-    applySearchEntries([entry]);
+    hideStatus();
+    applyCoverEntries([entry]);
     saveSettings();
 }
 
@@ -4998,65 +5155,50 @@ function getSearchEntryIdentity(entry) {
     return `${kind}:${entry.id || entry.key || entry.title || ""}`;
 }
 
-function mergeSearchEntries(entries) {
+function mergeSearchEntries(entries, albumsOnly, query) {
     const seen = new Set();
-    return sortBrowseEntriesAtoZ(entries).filter((entry) => {
-        const identity = getSearchEntryIdentity(entry);
+    const unique = entries.filter((entry) => {
+        const identity = albumsOnly ? entry.key : getSearchEntryIdentity(entry);
         if (!identity || seen.has(identity)) {
             return false;
         }
         seen.add(identity);
         return true;
     });
+    return sortSearchEntries(unique, query);
 }
 
 function captureSearchBase() {
-    searchBaseMode = state.browseMode === BROWSE_MODE.SEARCH
-        ? normalizeBrowseMode(state.settings.viewMode)
-        : state.browseMode;
-
-    if (state.browseMode === BROWSE_MODE.SEARCH || !browseEntries.length) {
-        searchBaseEntries = [];
-        searchBaseTextures = new Map();
+    if (searchBase) {
         return;
     }
-
-    searchBaseEntries = browseEntries;
-    searchBaseTextures = new Map(
-        browseEntries
-            .map((entry, index) => [entry.key, textures[index]])
-            .filter(([, texture]) => texture)
-    );
-}
-
-async function ensureSearchBaseEntries() {
-    if (searchBaseEntries.length || !state.connected) {
-        return searchBaseEntries;
-    }
-
-    const requestId = ++searchBaseLoadId;
-    const mode = searchBaseMode === BROWSE_MODE.SEARCH ? BROWSE_MODE.ALBUM : searchBaseMode;
-    const shelfRequest = await getAlbumShelfRequestForMode(mode);
-    const entries = shelfRequest
-        ? await fetchAlbumShelfPage(shelfRequest.type, 0, ALBUM_PAGE_SIZE, shelfRequest.extraParams)
-        : await fetchBrowseEntriesForMode(mode);
-
-    if (requestId !== searchBaseLoadId) {
-        return searchBaseEntries;
-    }
-
-    searchBaseMode = mode;
-    searchBaseEntries = sortBrowseEntriesAtoZ(entries);
-    searchBaseTextures = new Map();
-    return searchBaseEntries;
+    const mode = state.browseMode;
+    const hasCurrentShelf = !activeBrowseEntryCacheKey || activeBrowseEntryCacheKey === getBrowseEntryCacheKey(mode);
+    searchBase = {
+        mode,
+        entries: hasCurrentShelf ? browseEntries.filter((entry) => entryMatchesBrowseCacheMode(mode, entry)) : [],
+        textures: hasCurrentShelf ? collectTextureLookup(browseEntries, textures) : new Map(),
+        selectedKey: state.activeEntryKey || browseEntries[state.browseIndex]?.key,
+        selectedResultKey: null,
+        progressive: hasCurrentShelf ? progressiveAlbumLoad : null,
+    };
+    progressiveAlbumLoad = null;
+    ++browseLoadId;
 }
 
 function restoreSearchBaseEntries() {
-    state.browseMode = searchBaseMode === BROWSE_MODE.SEARCH ? BROWSE_MODE.ALBUM : searchBaseMode;
-    state.searchLoading = false;
-    progressiveAlbumLoad = null;
-    applySearchEntries(searchBaseEntries, searchBaseTextures);
-    saveSettings();
+    if (!searchBase) {
+        return;
+    }
+    const base = searchBase;
+    searchBase = null;
+    state.browseMode = base.mode;
+    applyCoverEntries(base.entries, base.textures, base.selectedKey);
+    if (base.entries.length) {
+        resumeProgressiveAlbumLoad(browseLoadId, base.progressive);
+    } else {
+        void reloadBrowseEntries();
+    }
 }
 
 function getDisplayedTimeline() {
@@ -5111,7 +5253,7 @@ function updateBrowseSummary() {
     elements.trackTitle.textContent = infoLines.title;
     renderInfoPanelSubtitle(elements.trackArtist, infoLines.subtitle);
     elements.trackAlbum.hidden = !showAlbum;
-    if (showAlbum) renderInfoPanelSubtitle(elements.trackAlbum, infoLines.albumSubtitle);
+    if (showAlbum || albumVisibilityChanged) renderInfoPanelSubtitle(elements.trackAlbum, infoLines.albumSubtitle);
     renderInfoActionMenu();
     updateBrowseStripUI();
     if (albumVisibilityChanged) positionInfoPanel();
@@ -5129,10 +5271,10 @@ function renderInfoPanelSubtitle(target, subtitle) {
         return;
     }
     if (primary) {
-        const primarySpan = document.createElement("span");
-        primarySpan.className = "info-subtitle-primary";
-        primarySpan.textContent = primary;
-        target.appendChild(primarySpan);
+        const primaryElement = document.createElement("span");
+        primaryElement.className = "info-subtitle-primary";
+        primaryElement.textContent = primary;
+        target.appendChild(primaryElement);
     }
     if (primary && year) {
         const separatorSpan = document.createElement("span");
@@ -5198,15 +5340,19 @@ function renderSearchPanel() {
 
     const query = state.searchQuery.trim();
     elements.btnSearchClear.classList.toggle("hidden", !query);
-    elements.searchInput.placeholder = state.radioInternetSearch
+    const searchLabel = state.radioInternetSearch
         ? "Search community radio"
-        : "Search albums and songs";
-    elements.searchInput.setAttribute(
-        "aria-label",
-        state.radioInternetSearch ? "Search community radio" : "Search albums and songs"
-    );
+        : (searchBase?.mode ?? state.browseMode) === BROWSE_MODE.ALBUM
+            ? "Search albums"
+            : "Search albums and songs";
+    elements.searchInput.placeholder = searchLabel;
+    elements.searchInput.setAttribute("aria-label", searchLabel);
 
     if (state.radioInternetSearch) {
+        const scrollTop = elements.searchResults.scrollTop;
+        const focusedButton = elements.searchResults.contains(document.activeElement)
+            ? document.activeElement : null;
+        const focusedKey = focusedButton?.closest(".radio-search-result")?.dataset.radioKey;
         if (state.searchLoading) {
             elements.searchMeta.textContent = "Searching community radio...";
         } else if (!query) {
@@ -5229,6 +5375,14 @@ function renderSearchPanel() {
                 }
             `
             : "";
+        elements.searchResults.scrollTop = scrollTop;
+        const focusedIndex = focusedKey
+            ? state.radioSearchResults.findIndex((entry) => entry.key === focusedKey) : -1;
+        if (focusedIndex >= 0) {
+            elements.searchResults.querySelector(
+                `button[data-radio-action="${focusedButton.dataset.radioAction}"][data-radio-index="${focusedIndex}"]`
+            )?.focus({ preventScroll: true });
+        }
         return;
     }
 
@@ -5264,14 +5418,15 @@ function renderSearchPanel() {
 }
 
 function renderRadioSearchResult(entry, index) {
-    const saved = isRadioStationSaved(entry);
+    const saved = Boolean(getSavedRadioStation(entry));
+    const saving = pendingFavouriteMutations.has(radioStationMutationKey(entry));
     const menuOpen = state.activeRadioSearchMenuIndex === index;
     const detail = [
         entry.country,
-        entry.suffix ? String(entry.suffix).toUpperCase() : "",
-    ].filter(Boolean).join("  ·  ");
+        formatRadioStreamDetails(entry),
+    ].filter(Boolean).join(" · ");
     const favicon = `
-        <span class="radio-search-logo-wrap">
+        <span class="radio-search-logo-wrap" aria-hidden="true">
             <span class="radio-search-logo radio-search-logo-fallback">${escapeHtml(stationInitials(entry.title))}</span>
             ${
                 entry.iconUrl
@@ -5282,12 +5437,25 @@ function renderRadioSearchResult(entry, index) {
     `;
 
     return `
-        <div class="search-result-item radio-search-result ${menuOpen ? "is-menu-open" : ""}" data-radio-index="${index}">
+        <div class="search-result-item radio-search-result ${menuOpen ? "is-menu-open" : ""}" data-radio-index="${index}" data-radio-key="${escapeHtml(entry.key)}">
             ${favicon}
             <button class="radio-search-main" data-radio-action="play" data-radio-index="${index}" type="button">
                 <span class="search-result-title">${escapeHtml(entry.title || "Untitled Station")}</span>
                 <span class="search-result-meta">${escapeHtml(entry.tags || entry.language || "Internet radio")}</span>
                 <span class="radio-search-detail">${escapeHtml(detail || "\u00A0")}</span>
+            </button>
+            <button class="song-menu-btn radio-search-play" data-radio-action="play" data-radio-index="${index}" type="button"
+                    aria-label="${escapeHtml(`Play ${entry.title}`)}" title="Play station">
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                    <path fill="currentColor" d="M8 5v14l11-7z"/>
+                </svg>
+            </button>
+            <button class="song-fav-btn radio-search-fav-btn ${saved ? "is-active" : ""}" data-radio-action="toggle-saved" data-radio-index="${index}" type="button"
+                    aria-label="${escapeHtml(`Save ${entry.title} to Navidrome`)}" aria-pressed="${saved}" aria-disabled="${saving}"
+                    title="${saved ? "Remove from Navidrome" : "Save to Navidrome"}">
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                    <path fill="currentColor" d="${saved ? HEART_ICON_FILLED_PATH : HEART_ICON_OUTLINE_PATH}"/>
+                </svg>
             </button>
             <button class="song-menu-btn radio-search-menu-btn" data-radio-action="toggle-menu" data-radio-index="${index}" type="button" aria-label="Station actions" aria-expanded="${menuOpen}">
                 <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
@@ -5299,7 +5467,7 @@ function renderRadioSearchResult(entry, index) {
                     ? `
                         <div class="song-context-menu radio-search-context-menu">
                             <button data-radio-action="play" data-radio-index="${index}">Play</button>
-                            <button data-radio-action="add" data-radio-index="${index}" ${saved ? "disabled" : ""}>${saved ? "Already in Navidrome" : "Add to Navidrome"}</button>
+                            <button data-radio-action="add" data-radio-index="${index}" ${saved || saving ? "disabled" : ""}>${saved ? "Already in Navidrome" : "Add to Navidrome"}</button>
                             <button data-radio-action="more-info" data-radio-index="${index}">More info</button>
                         </div>
                     `
@@ -5315,6 +5483,9 @@ function selectSearchResult(index) {
     }
     state.browseIndex = index;
     state.activeEntryKey = browseEntries[index]?.key || null;
+    if (searchBase) {
+        searchBase.selectedResultKey = state.activeEntryKey;
+    }
     ensureTextures(index);
     navigateTo(index);
     updateUI();
@@ -5349,11 +5520,13 @@ function setSearchOpen(open) {
         clearSnapBackTimer();
         setVolumePopoverOpen(false);
         setSongsDrawerOpen(false);
-        if (!state.radioInternetSearch) {
-            captureSearchBase();
-        }
         state.searchQuery = elements.searchInput.value.trim();
     } else {
+        cancelPendingSearch();
+        elements.searchInput.value = "";
+        elements.searchResults.replaceChildren();
+        state.searchQuery = "";
+        state.searchLoading = false;
         state.radioInternetSearch = false;
         state.radioSearchResults = [];
         state.radioSearchError = "";
@@ -5361,7 +5534,7 @@ function setSearchOpen(open) {
         state.radioSearchLoadingMore = false;
         state.radioSearchOffset = 0;
         state.activeRadioSearchMenuIndex = null;
-        elements.searchInput.placeholder = "Search albums and songs";
+        restoreSearchBaseEntries();
     }
     renderBrowseMenus();
     renderSearchPanel();
@@ -5370,56 +5543,50 @@ function setSearchOpen(open) {
     }
 }
 
-async function scheduleSearch() {
-    const query = elements.searchInput.value.trim();
-    state.searchQuery = query;
+function cancelPendingSearch() {
+    ++searchLoadId;
     if (searchTimerId) {
         window.clearTimeout(searchTimerId);
         searchTimerId = 0;
     }
+}
+
+function scheduleSearch() {
+    if (!state.searchOpen) {
+        return;
+    }
+    cancelPendingSearch();
+    const query = elements.searchInput.value.trim();
+    const queryChanged = query !== state.searchQuery;
+    state.searchQuery = query;
+    state.searchLoading = Boolean(query);
 
     if (state.radioInternetSearch) {
         state.radioSearchError = "";
         state.activeRadioSearchMenuIndex = null;
+        state.radioSearchLoadingMore = false;
+        if (queryChanged) {
+            elements.searchResults.scrollTop = 0;
+        }
         if (!query) {
             state.radioSearchResults = [];
             state.radioSearchHasMore = false;
             state.radioSearchOffset = 0;
-            state.searchLoading = false;
-            renderSearchPanel();
-            return;
         }
-        state.searchLoading = true;
         renderSearchPanel();
-        searchTimerId = window.setTimeout(() => {
-            searchTimerId = 0;
-            runSearch();
-        }, 280);
-        return;
-    }
-
-    if (query) {
-        state.searchLoading = true;
-        renderSearchPanel();
-        await ensureSearchBaseEntries();
-        if (query !== elements.searchInput.value.trim()) {
-            return;
+    } else if (query) {
+        captureSearchBase();
+        hideStatus();
+        const localMatches = filterLocalSearchEntries(searchBase.entries, query);
+        if (queryChanged) {
+            searchBase.selectedResultKey = null;
         }
-        const localMatches = searchBaseEntries.filter((entry) => entryMatchesSearch(entry, query));
+        const entries = sortSearchEntries(localMatches, query);
         state.browseMode = BROWSE_MODE.SEARCH;
-        applySearchEntries(localMatches, searchBaseTextures);
+        applyCoverEntries(entries, searchBase.textures, searchBase.selectedResultKey);
     } else {
-        ++searchLoadId;
-        await ensureSearchBaseEntries();
-        if (elements.searchInput.value.trim()) {
-            return;
-        }
-        if (searchBaseEntries.length) {
-            restoreSearchBaseEntries();
-        } else {
-            state.searchLoading = false;
-            renderSearchPanel();
-        }
+        restoreSearchBaseEntries();
+        renderSearchPanel();
     }
 
     if (!query) {
@@ -5433,6 +5600,9 @@ async function scheduleSearch() {
 
 async function runSearch() {
     const query = elements.searchInput.value.trim();
+    if (!state.searchOpen || !query) {
+        return;
+    }
     state.searchQuery = query;
     const requestId = ++searchLoadId;
 
@@ -5450,12 +5620,12 @@ async function runSearch() {
         try {
             const [result] = await Promise.all([
                 fetchCommunityRadioStations(query),
-                ensureSavedRadioStations().catch(() => []),
+                fetchRadioStations().catch(() => []),
             ]);
             if (requestId !== searchLoadId) {
                 return;
             }
-            state.radioSearchResults = result.stations;
+            state.radioSearchResults = sortSearchEntries(result.stations, query);
             state.radioSearchHasMore = result.hasMore;
             state.radioSearchOffset = result.nextOffset;
         } catch (error) {
@@ -5476,19 +5646,8 @@ async function runSearch() {
         return;
     }
 
-    if (!query) {
-        ++searchLoadId;
-        await ensureSearchBaseEntries();
-        if (searchBaseEntries.length) {
-            restoreSearchBaseEntries();
-        } else {
-            state.searchLoading = false;
-            renderSearchPanel();
-        }
-        return;
-    }
-
     if (!state.connected) {
+        setSearchOpen(false);
         setConnectModalOpen(true);
         return;
     }
@@ -5497,16 +5656,24 @@ async function runSearch() {
     renderSearchPanel();
 
     try {
-        await ensureSearchBaseEntries();
-        const localMatches = searchBaseEntries.filter((entry) => entryMatchesSearch(entry, query));
-        const remoteEntries = await fetchSearchEntries(query);
+        captureSearchBase();
+        const base = searchBase;
+        const albumsOnly = base.mode === BROWSE_MODE.ALBUM;
+        const localMatches = filterLocalSearchEntries(base.entries, query);
+        let remoteEntries = await fetchSearchEntries(query, albumsOnly);
         if (requestId !== searchLoadId) {
             return;
         }
-        progressiveAlbumLoad = null;
+        if (albumsOnly) {
+            if (state.settings.albumBrowseScope === "favourite") {
+                remoteEntries = remoteEntries.filter((album) => album.starred);
+            }
+            remoteEntries = groupRawAlbumEntriesIfNeeded(remoteEntries);
+        }
         state.searchLoading = false;
         state.browseMode = BROWSE_MODE.SEARCH;
-        applySearchEntries(mergeSearchEntries([...localMatches, ...remoteEntries]), searchBaseTextures);
+        const entries = mergeSearchEntries([...localMatches, ...remoteEntries], albumsOnly, query);
+        applyCoverEntries(entries, base.textures, base.selectedResultKey);
     } catch (error) {
         if (requestId !== searchLoadId) {
             return;
@@ -5538,14 +5705,19 @@ async function loadMoreRadioSearchResults() {
         if (requestId !== searchLoadId || !state.radioInternetSearch) {
             return;
         }
-        const seen = new Set(state.radioSearchResults.map((entry) => normalizeIdentityText(entry.streamUrl)));
+        const menuEntry = state.radioSearchResults[state.activeRadioSearchMenuIndex];
+        const seen = new Set(state.radioSearchResults.map(radioStationStreamIdentity));
         for (const station of result.stations) {
-            const identity = normalizeIdentityText(station.streamUrl);
+            const identity = radioStationStreamIdentity(station);
             if (!identity || seen.has(identity)) {
                 continue;
             }
             seen.add(identity);
             state.radioSearchResults.push(station);
+        }
+        state.radioSearchResults = sortSearchEntries(state.radioSearchResults, query);
+        if (menuEntry) {
+            state.activeRadioSearchMenuIndex = state.radioSearchResults.indexOf(menuEntry);
         }
         state.radioSearchHasMore = result.hasMore;
         state.radioSearchOffset = result.nextOffset;
@@ -5761,11 +5933,7 @@ function ensureTextureAtIndex(index) {
     const textureKey = coverKey || entryKey;
     let loadPromise = textureLoadPromises.get(textureKey);
     if (!loadPromise) {
-        const coverUrlPromise = entry?.kind === "radio"
-            ? resolveRadioCoverUrl(entry)
-            : Promise.resolve(coverArtUrl(entry, 512));
-        loadPromise = coverUrlPromise
-            .then((coverUrl) => coverUrl ? loadArtworkTexture(entry, coverUrl, coverKey, index) : null)
+        loadPromise = loadArtworkTexture(entry, coverKey, index)
             .then((texture) => {
                 if (texture === ARTWORK_SKIPPED_SENTINEL) {
                     return ARTWORK_SKIPPED_SENTINEL;
@@ -5804,18 +5972,11 @@ function ensureTextureAtIndex(index) {
     });
 }
 
-function fitInfoPanelTypography(coverWidthPx, availableHeightPx) {
+function fitInfoPanelTypography(coverWidthPx, availableHeightPx, captionSizes) {
     const safeWidth = Math.max(120, coverWidthPx || 0);
     const safeHeight = Math.max(10, Math.floor(availableHeightPx || 0));
-    const containerWidth = elements.container?.clientWidth || window.innerWidth || 0;
-    const containerHeight = elements.container?.clientHeight || window.innerHeight || 0;
-    const fullscreenActive = Boolean(getFullscreenElement()) || state.playerFullscreen;
-    const effectiveSizes = getEffectiveCaptionFontSizes(containerWidth, containerHeight);
-    const scaleFactor = fullscreenActive && containerHeight >= 600 ? 1.06 : 1;
     let lineHeight = 1.15;
-    let titleSize = clamp(Math.round(effectiveSizes.title * scaleFactor), 10, 80);
-    let artistSize = clamp(Math.round(effectiveSizes.artist * scaleFactor), 10, 80);
-    let albumLineSize = clamp(Math.round(effectiveSizes.album * scaleFactor), 10, 80);
+    let { title: titleSize, artist: artistSize, album: albumLineSize } = captionSizes;
     const basePadX = clamp(Math.round(safeWidth * 0.02), 4, 12);
     const actionsInset =
         elements.infoPanel.classList.contains("has-actions") &&
@@ -6151,20 +6312,28 @@ function positionInfoPanel() {
     const infoBottomMargin = fullscreenActive ? fullscreenBottomMargin : 2;
     const effectiveCaptionSizes = getEffectiveCaptionFontSizes(containerWidth, containerHeight);
     const captionScale = fullscreenActive && containerHeight >= 600 ? 1.06 : 1;
+    const fullscreenAuto = fullscreenActive && captionFontMode === "auto";
+    const minimumSizes = fullscreenAuto ? windowedAutoCaptionSizes : null;
+    const captionSize = (line) => clamp(Math.max(
+        Math.round(effectiveCaptionSizes[line] * captionScale), minimumSizes?.[line] ?? 0
+    ), 10, 80);
+    const captionSizes = { title: captionSize("title"), artist: captionSize("artist"), album: captionSize("album") };
     const captionBudget = Math.max(35, Math.floor(bottomFloorLocal * 0.34));
-    const rawGap = clamp(Math.round(effectiveCaptionSizes.title * captionScale * 0.06), 1, 5);
+    const rawGap = clamp(Math.round(captionSizes.title * 0.06), 1, 5);
     const rawCaptionHeight =
-        Math.ceil(effectiveCaptionSizes.title * captionScale * 1.15) +
-        Math.ceil(effectiveCaptionSizes.artist * captionScale * 1.15) +
-        Math.ceil(effectiveCaptionSizes.album * captionScale * 1.15) +
+        Math.ceil(captionSizes.title * 1.15) +
+        Math.ceil(captionSizes.artist * 1.15) +
+        Math.ceil(captionSizes.album * 1.15) +
         rawGap * 2;
-    const targetCaptionHeight = Math.min(rawCaptionHeight, captionBudget);
+    const targetCaptionHeight = fullscreenAuto ? rawCaptionHeight : Math.min(rawCaptionHeight, captionBudget);
+    // The renderer measures the full fullscreen viewport, including the space below the caption floor.
+    const fullscreenInset = fullscreenActive ? containerHeight - bottomFloorLocal + 2 : 0;
 
     // Match PiTunes-Native: shrinking the caption font increases the vertical cover
     // height (keeping the top seek strip pinned near the top), and growing the font
     // scales the cover down cleanly to make room for the 3-line caption band — in
     // BOTH windowed and fullscreen modes so album info never clips off the bottom.
-    setCaptionReserveHeight(targetCaptionHeight + infoPanelGap + infoBottomMargin);
+    setCaptionReserveHeight(targetCaptionHeight + infoPanelGap + infoBottomMargin + fullscreenInset);
 
     const coverMetrics = getCenterCoverMetrics();
     if (Math.abs(coverMetrics.offsetY - coverMetrics.defaultOffsetY) > 0.01) {
@@ -6304,7 +6473,14 @@ function positionInfoPanel() {
         elements.infoPanel.style.display = "none";
     } else {
         elements.infoPanel.style.display = "";
-        const infoLayout = fitInfoPanelTypography(coverWidthPx, availableInfoHeight);
+        const infoLayout = fitInfoPanelTypography(coverWidthPx, availableInfoHeight, captionSizes);
+        if (!fullscreenActive && captionFontMode === "auto") {
+            windowedAutoCaptionSizes = {
+                title: infoLayout.titleSize,
+                artist: infoLayout.artistSize,
+                album: infoLayout.albumSize,
+            };
+        }
         // Reserve full 3-line height for positioning so line 1 & line 2 stay rock-steady when line 3 appears
         const renderedInfoHeight = Math.max(
             infoLayout.height,
@@ -6556,10 +6732,10 @@ function renderSongsDrawer() {
             const title = track?.title || "Unknown Title";
             const rowAlbumMatchesHeader = normalizeIdentityText(track?.album) &&
                 normalizeIdentityText(track?.album) === normalizeIdentityText(context.title);
-            const subtitle = escapeHtml([
-                track?.artist,
-                rowAlbumMatchesHeader || !track?.album ? "" : albumTitleWithYear(track.album, track.year),
-            ].filter(Boolean).join("  ·  "));
+            const subtitle = escapeHtml(track?.kind === "radio"
+                ? formatRadioStreamDetails(track) || "Live radio"
+                : [track?.artist, rowAlbumMatchesHeader || !track?.album ? "" : albumTitleWithYear(track.album, track.year)]
+                    .filter(Boolean).join("  ·  "));
             const isCurrent = track?.id && state.currentTrack?.id === track.id;
             const isSelected = state.drawerSelectionIndex === rowIndex;
             const menuOpen = state.activeSongMenuIndex === rowIndex;
@@ -6683,7 +6859,7 @@ function buildSongInfoRows(track, index) {
             ["Nr", index + 1],
             ["Station", track?.title || "Untitled Station"],
             ["Type", "Internet radio"],
-            ["Codec", track?.suffix ? String(track.suffix).toUpperCase() : "Unknown"],
+            ["Format", track?.suffix || "Unknown"],
             ["Bitrate", track?.bitRate ? formatBitrate(track.bitRate) : "Unknown"],
             ["Genre", track?.genre || "Unknown"],
             ["Home page", track?.homePageUrl || "Unavailable"],
@@ -7903,20 +8079,23 @@ function updateNowPlayingMeta(track) {
     playbackState.title = track.title;
     playbackState.artist = track.artist;
     playbackState.album = track.album;
+    if (track.kind === "radio") {
+        playbackState.qualityPrimary = formatRadioStreamDetails(track) || "Live radio";
+        playbackState.qualitySecondary = "Live stream";
+        return;
+    }
     const primaryParts = [];
     if (track.suffix) {
         primaryParts.push(String(track.suffix).toUpperCase());
     }
-    if (track.bitRate && track.kind !== "radio") {
+    if (track.bitRate) {
         primaryParts.push(formatBitrate(track.bitRate));
     }
     if (track.duration) {
         primaryParts.push(formatClock(track.duration));
     }
-    playbackState.qualityPrimary = primaryParts.join("  ·  ") || (track.kind === "radio" ? "Internet radio" : "Streaming from Navidrome");
-    playbackState.qualitySecondary = track.kind === "radio"
-        ? pickText(track.homePageUrl, "Live stream")
-        : [track.album, track.year].filter(Boolean).join("  ·  ") || "Browser playback";
+    playbackState.qualityPrimary = primaryParts.join("  ·  ") || "Streaming from Navidrome";
+    playbackState.qualitySecondary = [track.album, track.year].filter(Boolean).join("  ·  ") || "Browser playback";
 }
 
 async function getPlaybackContextForEntry(entry) {
@@ -7947,6 +8126,9 @@ async function playTrackList(tracks, index, queueKey) {
         return;
     }
 
+    if (state.currentTrack?.kind === "radio") {
+        stopRadioNowPlaying();
+    }
     const loadId = ++playbackLoadId;
     elements.audioPlayer.pause();
     elements.audioPlayer.removeAttribute("src");
@@ -7967,6 +8149,10 @@ async function playTrackList(tracks, index, queueKey) {
     state.currentTrack = validTracks[state.playbackIndex];
     state.currentAlbumId = state.currentTrack.albumId || "";
     updateNowPlayingMeta(state.currentTrack);
+    if (state.currentTrack.kind === "radio" && state.currentTrack.source !== "radio-browser" &&
+        (!state.currentTrack.metadataUrl || !state.currentTrack.bitRate || !state.currentTrack.suffix)) {
+        void enrichRadioStation(state.currentTrack);
+    }
     playbackState.elapsed = 0;
     playbackState.duration = state.currentTrack.duration || 0;
     playbackState.timelineUpdatedAt = Date.now();
@@ -9166,11 +9352,13 @@ function scheduleSnapBackToPlaying() {
 }
 
 async function setBrowseMode(mode, { animate = false, activeDropdown = null } = {}) {
+    if (state.searchOpen) {
+        setSearchOpen(false);
+    }
     if (state.connected && browseEntries.length) {
         setBrowseEntryCache(activeBrowseEntryCacheKey);
     }
     state.browseMode = mode;
-    state.searchOpen = false;
     state.activeDropdown = activeDropdown;
     renderSearchPanel();
     renderBrowseMenus();
@@ -9208,6 +9396,9 @@ function navigateBrowseToIndex(nextIndex) {
     state.browseIndex = clampedIndex;
     state.pendingBrowseIndex = clampedIndex;
     state.activeEntryKey = browseEntries[clampedIndex]?.key || null;
+    if (searchBase) {
+        searchBase.selectedResultKey = state.activeEntryKey;
+    }
     updateBrowseSummary();
     navigateTo(clampedIndex);
     ensureTextures(clampedIndex);
@@ -9323,6 +9514,49 @@ function setupBrowseHoldButton(button, direction) {
 
 let radioPreviewReconnectTimer = 0;
 
+function stopRadioNowPlaying() {
+    window.clearTimeout(radioNowPlayingTimer);
+    radioNowPlayingTimer = 0;
+    radioNowPlayingRequest?.abort();
+    radioNowPlayingRequest = null;
+    radioNowPlayingTitle = "";
+}
+
+async function startRadioNowPlaying() {
+    const station = state.currentTrack;
+    if (station?.kind !== "radio" || !station.metadataUrl || !playbackState.playing ||
+        elements.audioPlayer.paused || radioNowPlayingTimer || radioNowPlayingRequest) {
+        return;
+    }
+    const controller = new AbortController();
+    radioNowPlayingRequest = controller;
+    let pollAgain = true;
+    try {
+        const response = await fetch(station.metadataUrl, { signal: controller.signal });
+        const result = await response.json();
+        pollAgain = response.ok && result.supported;
+        if (state.currentTrack === station && radioNowPlayingRequest === controller) {
+            const title = typeof result.title === "string" ? result.title : "";
+            if (radioNowPlayingTitle !== title) {
+                radioNowPlayingTitle = title;
+                updateBrowseSummary();
+            }
+        }
+    } catch {
+        // Temporary metadata errors leave playback running and can be retried.
+    } finally {
+        if (radioNowPlayingRequest === controller) {
+            radioNowPlayingRequest = null;
+            if (pollAgain) {
+                radioNowPlayingTimer = window.setTimeout(() => {
+                    radioNowPlayingTimer = 0;
+                    void startRadioNowPlaying();
+                }, 20000);
+            }
+        }
+    }
+}
+
 function scheduleRadioPreviewReconnect() {
     const track = state.currentTrack;
     if (!track?.previewUrl) {
@@ -9364,6 +9598,9 @@ function setupAudio() {
         completePendingSeek();
         playbackState.timelineUpdatedAt = Date.now();
         updateUI({ playbackOnly: true });
+        if (state.currentTrack?.kind === "radio") {
+            void startRadioNowPlaying();
+        }
         scheduleSnapBackToPlaying();
         scheduleStreamCacheHandoff(state.currentTrack);
     });
@@ -9377,6 +9614,9 @@ function setupAudio() {
 
     elements.audioPlayer.addEventListener("pause", () => {
         playbackState.playing = false;
+        if (state.currentTrack?.kind === "radio") {
+            stopRadioNowPlaying();
+        }
         playbackState.timelineUpdatedAt = Date.now();
         updateUI({ playbackOnly: true });
         clearSnapBackTimer();
@@ -9412,6 +9652,11 @@ function setupAudio() {
 
     elements.audioPlayer.addEventListener("ended", async () => {
         const loadId = playbackLoadId;
+        if (state.currentTrack?.kind === "radio") {
+            playbackState.playing = false;
+            stopRadioNowPlaying();
+            updateBrowseSummary();
+        }
         if (scheduleRadioPreviewReconnect()) {
             return;
         }
@@ -9434,6 +9679,10 @@ function setupAudio() {
         const loadId = playbackLoadId;
         if (!error) return;
         playbackState.playing = false;
+        if (state.currentTrack?.kind === "radio") {
+            stopRadioNowPlaying();
+            updateBrowseSummary();
+        }
         updatePlaybackStripUI();
         if (await fallbackToCompatibleStream(error)) return;
         if (loadId !== playbackLoadId) return;
@@ -9591,11 +9840,8 @@ function setupInput() {
                 setSearchOpen(false);
                 presentRadioPreview(entry);
                 await playTrackList([entry], 0, entry.key);
-            } else if (action === "add") {
-                addRadioStationToNavidrome(entry).catch((error) => {
-                    console.error(error);
-                    flashStatus(`Could not add station: ${error.message || error}`, 2800);
-                });
+            } else if (action === "toggle-saved" || action === "add") {
+                await changeRadioSearchSave(entry, action === "toggle-saved");
             } else if (action === "more-info") {
                 await showMoreInfoForSubject({ type: "song", track: entry }, index);
             }
@@ -9898,6 +10144,9 @@ function setupInput() {
         const option = event.target.closest("button[data-more-mode]");
         if (option) {
             await setBrowseMode(option.dataset.moreMode);
+            if (option.dataset.moreMode === BROWSE_MODE.RADIO && !state.connected) {
+                setConnectModalOpen(true);
+            }
             return;
         }
         const yearOption = event.target.closest("button[data-year-key]");

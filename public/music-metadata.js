@@ -62,3 +62,56 @@ export function albumTitleWithYear(title, year) {
     return releaseYear && !text.trimEnd().endsWith(`(${releaseYear})`)
         ? `${text} (${releaseYear})` : text;
 }
+
+const RADIO_FORMATS = new Map(Object.entries({
+    mp3: "MP3", mpeg: "MP3", "x-mpeg": "MP3", mp2: "MP2",
+    aac: "AAC", aacp: "AAC+", "aac+": "AAC+", "he-aac": "HE-AAC",
+    ogg: "OGG", vorbis: "Vorbis", opus: "Opus", flac: "FLAC",
+    wav: "WAV", wave: "WAV", m4a: "M4A", mp4: "MP4", wma: "WMA", alac: "ALAC",
+    m3u8: "HLS", hls: "HLS", "vnd.apple.mpegurl": "HLS", "x-mpegurl": "HLS",
+}));
+
+function radioFormat(value) {
+    const type = String(value ?? "").split(";")[0].trim().toLowerCase()
+        .replace(/^(?:audio|application)\//, "");
+    return RADIO_FORMATS.get(type) || "";
+}
+
+function radioBitrate(value) {
+    const rate = Number(String(value ?? "").trim().replace(/\s*(?:kbit\/s|kb\/s|kbps|k)$/i, ""));
+    return Number.isFinite(rate) && rate > 0 ? rate : 0;
+}
+
+function readRadioTitle(title) {
+    const suffix = title.match(/\s*(?:\(([^()]*)\)|\[([^\[\]]*)\]|\s[-–—]\s+([^()[\]]+))$/u);
+    const name = suffix ? title.slice(0, suffix.index).trimEnd() : "";
+    if (!name) {
+        return { title, format: "", bitRate: 0 };
+    }
+    const detail = suffix[1] ?? suffix[2] ?? suffix[3];
+    const rateText = detail.match(/\b\d+(?:\.\d+)?\s*(?:kbit\/s|kb\/s|kbps|k)\b/i)?.[0];
+    const bitRate = radioBitrate(rateText);
+    const formatText = rateText ? detail.replace(rateText, "") : detail;
+    const format = radioFormat(formatText.replace(/^[\s·,/-]+|[\s·,/-]+$/g, ""));
+    if ((!format && formatText.trim()) || (!format && !bitRate)) {
+        return { title, format: "", bitRate: 0 };
+    }
+    return { title: name, format, bitRate };
+}
+
+export function readRadioStreamMetadata(station, title) {
+    const label = readRadioTitle(title);
+    let extension = "";
+    try {
+        extension = new URL(station.streamUrl).pathname.match(/\.([a-z0-9]+)$/i)?.[1] || "";
+    } catch {
+        // The station can still provide its format in its directory entry or title.
+    }
+    return {
+        title: label.title,
+        suffix: radioFormat(station.codec) || radioFormat(station.suffix) || radioFormat(station.contentType) ||
+            label.format || radioFormat(extension),
+        bitRate: radioBitrate(station.bitRate) || radioBitrate(station.bitrate) ||
+            radioBitrate(station.bitRateKbps) || label.bitRate,
+    };
+}

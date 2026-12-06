@@ -7,6 +7,7 @@ import { extname, join, normalize } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream/promises";
+import { probeRadioNowPlaying } from "./radio-now-playing.mjs";
 
 const rootDir = fileURLToPath(new URL(".", import.meta.url));
 const publicDir = join(rootDir, "public");
@@ -550,6 +551,7 @@ function requestJson(url, timeoutMs = 12000) {
 
 function normalizeRadioBrowserStation(station) {
   const streamUrl = String(station?.url_resolved || station?.url || "").trim();
+  const favicon = String(station?.favicon || "").trim();
   const name = String(station?.name || "").trim();
   if (!streamUrl || !name || !/^https?:\/\//i.test(streamUrl)) {
     return null;
@@ -557,7 +559,7 @@ function normalizeRadioBrowserStation(station) {
   const token = randomBytes(18).toString("base64url");
   communityRadioStreams.set(token, {
     streamUrl,
-    favicon: String(station.favicon || ""),
+    favicon,
     expiresAt: Date.now() + communityRadioStreamTtlMs
   });
   return {
@@ -565,10 +567,12 @@ function normalizeRadioBrowserStation(station) {
     externalUuid: String(station.stationuuid || ""),
     name,
     streamUrl,
+    originalStreamUrl: String(station.url || "").trim(),
     previewUrl: `/api/radio/stream?token=${encodeURIComponent(token)}`,
-    iconUrl: `/api/radio/icon?token=${encodeURIComponent(token)}`,
+    metadataUrl: `/api/radio/now-playing?token=${encodeURIComponent(token)}`,
+    iconUrl: /^https?:\/\//i.test(favicon) ? `/api/radio/icon?token=${encodeURIComponent(token)}` : "",
     homePageUrl: String(station.homepage || ""),
-    favicon: String(station.favicon || ""),
+    favicon,
     country: String(station.countrycode || station.country || ""),
     language: String(station.language || "").replaceAll(";", ", "),
     tags: String(station.tags || "").replaceAll(";", ", "),
@@ -961,6 +965,23 @@ export const server = createServer(async (req, res) => {
 
   if (requestUrl.pathname === "/api/radio/stream") {
     proxyCommunityRadioStream(req, res, String(requestUrl.searchParams.get("token") || ""));
+    return;
+  }
+
+  if (requestUrl.pathname === "/api/radio/now-playing") {
+    const stream = communityRadioStreams.get(String(requestUrl.searchParams.get("token") || ""));
+    if (!stream || stream.expiresAt < Date.now()) {
+      writeJson(res, 404, { supported: false, title: "" });
+      return;
+    }
+    if (!stream.nowPlaying || stream.nowPlaying.expiresAt < Date.now()) {
+      stream.nowPlaying = {
+        expiresAt: Date.now() + 15000,
+        request: probeRadioNowPlaying(stream.streamUrl).catch(() => ({ supported: true, title: "" })),
+      };
+    }
+    const metadata = await stream.nowPlaying.request;
+    if (!res.destroyed) writeJson(res, 200, metadata);
     return;
   }
 

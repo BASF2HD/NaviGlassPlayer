@@ -235,7 +235,7 @@ export function getCenterCoverMetrics() {
 
 export function setCaptionReserveHeight(reservePx) {
     const normalized = Number.isFinite(reservePx) && reservePx >= 0 ? Math.round(reservePx) : null;
-    if (captionReserveHeightPx === normalized) {
+    if (captionReserveHeightPx === normalized && currentLayout?.fullscreen === _isFullscreenPlayerActive()) {
         return false;
     }
     captionReserveHeightPx = normalized;

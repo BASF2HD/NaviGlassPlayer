@@ -1790,10 +1790,11 @@ body.is-player-fullscreen .player-fullscreen-button,
 }
 
 .radio-search-result {
+    --radio-search-action-size: 34px;
     position: relative;
-    grid-template-columns: 38px minmax(0, 1fr) 34px;
-    grid-template-areas: "logo main actions";
-    column-gap: 8px;
+    grid-template-columns: 38px minmax(0, 1fr) repeat(3, var(--radio-search-action-size));
+    grid-template-areas: "logo main play save actions";
+    column-gap: 4px;
     padding: 6px 7px;
 }
 
@@ -1854,11 +1855,33 @@ body.is-player-fullscreen .player-fullscreen-button,
     font-size: 10px;
 }
 
+.radio-search-result :is(.radio-search-play, .radio-search-fav-btn, .radio-search-menu-btn) {
+    width: var(--radio-search-action-size);
+    height: var(--radio-search-action-size);
+    align-self: center;
+}
+
+.radio-search-play {
+    grid-area: play;
+    cursor: pointer;
+}
+
+.radio-search-fav-btn {
+    grid-area: save;
+}
+
+.radio-search-fav-btn[aria-disabled="true"] {
+    opacity: 0.5;
+}
+
 .radio-search-menu-btn {
     grid-area: actions;
-    width: 34px;
-    height: 34px;
-    align-self: center;
+}
+
+@media (pointer: coarse) {
+    .radio-search-result {
+        --radio-search-action-size: 40px;
+    }
 }
 
 .radio-search-context-menu {
