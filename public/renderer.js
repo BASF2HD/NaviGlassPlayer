@@ -440,7 +440,8 @@ function _syncSlidesFromEngine({ pruneAllOutside = false } = {}) {
             transform.planeW,
             transform.planeH,
             transform.alpha,
-            drawIdx
+            drawIdx,
+            transform.depthTestMode
         );
     }
 
@@ -760,13 +761,15 @@ class SlideCard extends THREE.Object3D {
         super();
         this.index = index;
 
-        // Unlit textured quads matching iTunes D3DRS_LIGHTING=FALSE, D3DRS_CULLMODE=NONE, D3DRS_ZFUNC=ALWAYS
+        // Unlit textured quads matching iTunes D3DRS_LIGHTING=FALSE, D3DRS_CULLMODE=NONE,
+        // with per-cover D3DRS_ZFUNC switched dynamically (LESS in center zone, ALWAYS on side stacks)
         this.topMaterial = new THREE.MeshBasicMaterial({
             color: 0xffffff,
             transparent: true,
             opacity: 1.0,
-            depthTest: false,
-            depthWrite: false,
+            depthTest: true,
+            depthWrite: true,
+            depthFunc: THREE.AlwaysDepth,
             side: THREE.DoubleSide,
         });
 
@@ -775,8 +778,9 @@ class SlideCard extends THREE.Object3D {
             vertexColors: true,
             transparent: true,
             opacity: 1.0,
-            depthTest: false,
-            depthWrite: false,
+            depthTest: true,
+            depthWrite: true,
+            depthFunc: THREE.AlwaysDepth,
             side: THREE.DoubleSide,
         });
 
@@ -801,17 +805,20 @@ class SlideCard extends THREE.Object3D {
         this.reflectionMaterial.needsUpdate = true;
     }
 
-    updateLayoutAndAppearance(planeW, planeH, alpha, drawIdx) {
+    updateLayoutAndAppearance(planeW, planeH, alpha, drawIdx, depthTestMode = "ALWAYS") {
         this.topPlane.scale.set(planeW, planeH, 1);
         this.topPlane.position.set(0, 0, 0);
-        // Paint all reflections strictly behind all cover faces so a sloping
-        // reflection never cuts across or crops an adjacent cover face.
-        this.topPlane.renderOrder = 1000 + drawIdx;
 
         // Exact 0 px gap mirrored below the cover bottom edge
         this.reflectionPlane.scale.set(planeW, planeH, 1);
         this.reflectionPlane.position.set(0, -planeH, 0);
-        this.reflectionPlane.renderOrder = drawIdx;
+
+        // Exact iTunes 10.7 interleaved per-cover draw order (cover then coplanar reflection,
+        // matching live D3D9 Frame 329 calls 192501..193310) paired with hardware D3DRS_ZFUNC:
+        //   - Side stacks: AlwaysDepth (outside-in painter's order + Z-buffer fill)
+        //   - Center transition zone (x_l1 < x < x_r1): LessDepth (true 3D hardware occlusion)
+        this.topPlane.renderOrder = drawIdx * 2;
+        this.reflectionPlane.renderOrder = drawIdx * 2 + 1;
 
         // Keep visible side covers bright and evenly lit (matching macOS iTunes
         // fast-scroll captures) with a gentle fade only at the extreme left/right
@@ -832,12 +839,20 @@ class SlideCard extends THREE.Object3D {
             edgeFadeOpacity = smooth;
         }
         const linearBrightness = _srgbBrightnessToLinear(srgbBrightness);
+        const depthFunc = depthTestMode === "LESS" ? THREE.LessDepth : THREE.AlwaysDepth;
+        const depthWrite = edgeFadeOpacity >= 0.999;
 
         this.topMaterial.color.setRGB(linearBrightness, linearBrightness, linearBrightness);
         this.topMaterial.opacity = edgeFadeOpacity;
+        this.topMaterial.depthTest = true;
+        this.topMaterial.depthWrite = depthWrite;
+        this.topMaterial.depthFunc = depthFunc;
 
         this.reflectionMaterial.color.setRGB(linearBrightness, linearBrightness, linearBrightness);
         this.reflectionMaterial.opacity = edgeFadeOpacity;
+        this.reflectionMaterial.depthTest = true;
+        this.reflectionMaterial.depthWrite = depthWrite;
+        this.reflectionMaterial.depthFunc = depthFunc;
     }
 
     dispose() {

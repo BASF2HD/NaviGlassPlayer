@@ -7,6 +7,7 @@ import {
     buildCoverWorldMatrixLH,
     buildProjectionMatrixLH,
     buildViewMatrixLH,
+    computeCoverDepthTestMode,
     computeCoverFlowLayout,
     computeCoverOpacity,
     computeSlotTarget,
@@ -252,15 +253,18 @@ test("wide viewport expands uniform side stack and far-target jumps keep outside
     assert.ok(computeCoverOpacity(computeSlotTarget(wide.numSide - 3, wide).x, wide) >= 0.3);
     assert.equal(computeCoverOpacity(computeSlotTarget(wide.numSide + 1, wide).x, wide), 0.0);
 
-    // Far multi-album jump (10 -> 30): inner right-stack cover 11 must still draw over outer cover 12
+    // Far multi-album jump (10 -> 30): on both left and right stacks, outer covers must always draw behind inner covers
     const layout = computeCoverFlowLayout(1280, 650, { availH: 430, normalizePerspective: true });
     const engine = new CoverFlowEngine(layout, 60, 10);
+    const centerLeft = computeSlotTarget(0, layout).x;
     engine.setTarget(30);
     engine.step(1 / 60);
     const ordered = engine.getOrderedVisibleCovers();
     const posOf = (idx) => ordered.findIndex((o) => o.albumIndex === idx);
-    assert.ok(posOf(12) >= 0 && posOf(11) >= 0 && posOf(9) >= 0 && posOf(8) >= 0);
-    assert.ok(posOf(12) < posOf(11), "Outer right-stack cover 12 must draw behind inner cover 11 during far jump");
+    // Check right-stack pair currently right of center (13 inner, 14 outer) and left-stack pair (9 inner, 8 outer)
+    assert.ok(engine.covers.get(13).x > centerLeft && engine.covers.get(14).x > engine.covers.get(13).x);
+    assert.ok(posOf(14) >= 0 && posOf(13) >= 0 && posOf(9) >= 0 && posOf(8) >= 0);
+    assert.ok(posOf(14) < posOf(13), "Outer right-stack cover 14 must draw behind inner cover 13 during far jump");
     assert.ok(posOf(8) < posOf(9), "Outer left-stack cover 8 must draw behind inner cover 9 during far jump");
 });
 
@@ -286,4 +290,35 @@ test("rapid consecutive scrolling never lets a tilted outgoing cover crop the ce
             }
         }
     }
+});
+
+test("unbounded fast-scroll stream spawns intermediate covers monotonically without +/-13 clumping and switches ZFUNC in center zone", () => {
+    const layout = computeCoverFlowLayout(1280, 650, { availH: 430, normalizePerspective: true });
+    const engine = new CoverFlowEngine(layout, 120, 10);
+
+    // Verify per-cover hardware Z-buffer mode rule (D3DCMP_LESS in center zone, D3DCMP_ALWAYS on side stacks)
+    assert.equal(computeCoverDepthTestMode(computeSlotTarget(0, layout).x, layout), "LESS");
+    assert.equal(computeCoverDepthTestMode(computeSlotTarget(-1, layout).x, layout), "ALWAYS");
+    assert.equal(computeCoverDepthTestMode(computeSlotTarget(1, layout).x, layout), "ALWAYS");
+
+    // Jump +30 albums (10 -> 40): every intermediate cover must spawn strictly monotonically without clumping at +13
+    engine.setTarget(40);
+    for (let i = 10; i < 40; i += 1) {
+        const a = engine.covers.get(i);
+        const b = engine.covers.get(i + 1);
+        assert.ok(a && b, `Expected intermediate cover ${i} and ${i + 1} to be active`);
+        assert.ok(b.x > a.x, `Cover ${i + 1} (${b.x}) must start strictly right of cover ${i} (${a.x}) with no +/-13 clumping`);
+        assert.ok(b.targetX > a.targetX, `Cover ${i + 1} target (${b.targetX}) must remain strictly right of cover ${i} (${a.targetX})`);
+    }
+    assert.equal(engine.settledIndex, 10, "settledIndex must remain anchored until animation settles");
+
+    // Step until settled and confirm clean pruning + settledIndex update
+    let steps = 0;
+    while (engine.animating && steps < 240) {
+        engine.step(1 / 60);
+        steps += 1;
+    }
+    assert.equal(engine.animating, false);
+    assert.equal(engine.settledIndex, 40);
+    assert.equal(engine.covers.size, layout.maxWindowRadius * 2 + 1);
 });

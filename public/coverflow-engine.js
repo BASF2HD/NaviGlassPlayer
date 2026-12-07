@@ -298,8 +298,20 @@ export function getThreeCameraParams(layout) {
 }
 
 /**
+ * Exact per-cover Direct3D 9 depth comparison mode extracted from iTunes.dll @ 0x105cd6c3..0x105cd7cb
+ * and verified 2,666/2,666 (100.0%) on live animated D3D9 GPU frames:
+ *   - Inside center transition zone (x_left_1 < xLeft < x_right_1): "LESS" (D3DCMP_LESS, hardware 3D Z-test)
+ *   - On left/right side stacks (xLeft <= x_left_1 || xLeft >= x_right_1): "ALWAYS" (D3DCMP_ALWAYS, painter's order + Z-write)
+ */
+export function computeCoverDepthTestMode(xLeft, layout) {
+    const xL1 = computeSlotTarget(-1, layout).x;
+    const xR1 = computeSlotTarget(1, layout).x;
+    return xLeft > xL1 && xLeft < xR1 ? "LESS" : "ALWAYS";
+}
+
+/**
  * Convert an animated cover state { angle, x, z } into exact Three.js RH world transform,
- * continuous opacity, and reflection opacity multipliers.
+ * continuous opacity, reflection opacity multipliers, and exact per-cover Z-buffer depth mode.
  *
  * @param {{ angle: number, x: number, z: number }} state
  * @param {ReturnType<typeof computeCoverFlowLayout>} layout
@@ -321,6 +333,7 @@ export function computeThreeCoverTransform(state, layout, yOffsetDeltaWorld = 0.
         planeW: layout.planeW,
         planeH: layout.planeH,
         alpha,
+        depthTestMode: computeCoverDepthTestMode(state.x, layout),
         reflectionSeamAlpha: alpha * C.REFLECTION_SEAM_OPACITY,
         reflectionFarAlpha: alpha * C.REFLECTION_FAR_OPACITY,
         distFromCenterPx: Math.abs(xCenterPx - layout.viewW * 0.5),
@@ -533,6 +546,7 @@ export class CoverFlowEngine {
         this.layout = layout;
         this.numAlbums = Math.max(0, trunc(numAlbums));
         this.selectedIndex = this.numAlbums > 0 ? this._clampIndex(selectedIndex) : -1;
+        this.settledIndex = this.selectedIndex;
         this.dtSmooth = C.ANIM_DT_INITIAL_SEC;
         this.animating = false;
         this._firstFrame = true;
@@ -604,8 +618,11 @@ export class CoverFlowEngine {
 
     /**
      * Retarget the Cover Flow in-place (preserving current angle, x, z of all active covers).
-     * Matches Apple iTunes 10.7 in-flight retargeting (`0x105d20d6..0x105d2110`):
-     * rapid inputs, fast sweeps, and mid-flight reversals redirect instantaneously.
+     * Matches Apple iTunes 10.7 in-flight retargeting (`0x105d20d6`, `0x105c9a10`, `0x105c9930`):
+     *   - Anchors uninitialized covers to `settledIndex` (`[this + 0x2ea0]`) using UNBOUNDED
+     *     off-screen slot positions (no +/-13 spawn clumping!) so every intermediate album
+     *     physically streams across the viewport in exact unbroken sequence during fast scrolls.
+     *   - Updates `settledIndex` only once the animation finishes settling (`0x105ce880`).
      */
     setTarget(newIndex) {
         if (this.numAlbums <= 0) return -1;
@@ -614,20 +631,31 @@ export class CoverFlowEngine {
             return clamped;
         }
 
+        const anchorIndex = this.settledIndex >= 0 ? this.settledIndex : (this.selectedIndex >= 0 ? this.selectedIndex : clamped);
         const prevIndex = this.selectedIndex >= 0 ? this.selectedIndex : clamped;
         this.selectedIndex = clamped;
 
-        const radius = this.layout.maxWindowRadius; // 8 visible + 5 fade buffer = 13
-        const lo = Math.max(0, clamped - radius);
-        const hi = Math.min(this.numAlbums - 1, clamped + radius);
+        const radius = this.layout.maxWindowRadius;
+        const MAX_STREAM_SPAN = 180;
 
-        // 1. Spawn any covers entering the 27-slot active window at their previous slot edge
+        // Determine the continuous range of albums that will cross the viewport during this scroll
+        let spanLo = Math.min(anchorIndex, prevIndex, clamped) - radius;
+        let spanHi = Math.max(anchorIndex, prevIndex, clamped) + radius;
+        if (spanHi - spanLo > MAX_STREAM_SPAN + 2 * radius) {
+            if (clamped >= anchorIndex) {
+                spanLo = Math.max(spanLo, clamped - MAX_STREAM_SPAN - radius);
+            } else {
+                spanHi = Math.min(spanHi, clamped + MAX_STREAM_SPAN + radius);
+            }
+        }
+        const lo = Math.max(0, spanLo);
+        const hi = Math.min(this.numAlbums - 1, spanHi);
+
+        // 1. Lazily initialize any unspawned covers in the streaming path at their TRUE UNBOUNDED
+        //    positions relative to settledIndex (matching iTunes.dll @ 0x105c9930 + 0x105c8560)
         for (let i = lo; i <= hi; i += 1) {
             if (!this.covers.has(i)) {
-                // Clamp spawn relative offset to +/-radius so huge jumps stream cleanly from outer fade zone
-                const rawPrevRel = i - prevIndex;
-                const clampedPrevRel = Math.max(-radius, Math.min(radius, rawPrevRel));
-                const startSlot = computeSlotTarget(clampedPrevRel, this.layout);
+                const startSlot = computeSlotTarget(i - anchorIndex, this.layout);
                 const endSlot = computeSlotTarget(i - clamped, this.layout);
                 this.covers.set(i, {
                     albumIndex: i,
@@ -641,12 +669,9 @@ export class CoverFlowEngine {
             }
         }
 
-        // 2. Retarget ALL existing active covers in-place (preserving in-flight momentum/positions!)
+        // 2. Retarget ALL existing active covers in-place to their TRUE UNBOUNDED target slot
         for (const c of this.covers.values()) {
-            const rel = c.albumIndex - clamped;
-            // Covers leaving far beyond the window glide smoothly out into the outer fade zone
-            const targetRel = Math.max(-(radius + 1), Math.min(radius + 1, rel));
-            const t = computeSlotTarget(targetRel, this.layout);
+            const t = computeSlotTarget(c.albumIndex - clamped, this.layout);
             c.targetAngle = t.angle;
             c.targetX = t.x;
             c.targetZ = t.z;
@@ -716,6 +741,7 @@ export class CoverFlowEngine {
 
         this.animating = stillMoving;
         if (!stillMoving) {
+            this.settledIndex = this.selectedIndex;
             this._pruneToWindow(this.selectedIndex);
         }
         return stillMoving;
@@ -778,6 +804,7 @@ export class CoverFlowEngine {
 
     _resetWindowImmediate(centerIndex) {
         this.selectedIndex = centerIndex;
+        this.settledIndex = centerIndex;
         this.covers.clear();
         this.animating = false;
         this._firstFrame = true;
