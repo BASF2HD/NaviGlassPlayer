@@ -8,6 +8,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream/promises";
 import { probeRadioNowPlaying } from "./radio-now-playing.mjs";
+import { matchesRadioQuery, radioDirectorySearchTerms } from "./public/radio-search.js";
 
 const rootDir = fileURLToPath(new URL(".", import.meta.url));
 const publicDir = join(rootDir, "public");
@@ -699,10 +700,10 @@ async function searchCommunityRadio(requestUrl) {
       communityRadioStreams.delete(token);
     }
   }
-  const query = String(requestUrl.searchParams.get("q") || "").trim();
+  const query = String(requestUrl.searchParams.get("q") || "").trim().slice(0, 140);
   const streamUrl = String(requestUrl.searchParams.get("streamUrl") || "").trim();
-  const limit = Math.max(1, Math.min(80, Number(requestUrl.searchParams.get("limit") || 40)));
-  const offset = Math.max(0, Number(requestUrl.searchParams.get("offset") || 0));
+  const limit = Math.max(1, Math.min(80, Math.trunc(Number(requestUrl.searchParams.get("limit"))) || 40));
+  const offset = Math.max(0, Math.trunc(Number(requestUrl.searchParams.get("offset"))) || 0);
   if (query.length < 2 && !/^https?:\/\//i.test(streamUrl)) {
     return { stations: [], limit, offset, hasMore: false };
   }
@@ -717,7 +718,9 @@ async function searchCommunityRadio(requestUrl) {
   for (const origin of radioBrowserOrigins) {
     try {
       let rawStations = [];
-      if (/^https?:\/\//i.test(streamUrl)) {
+      let hasMore = false;
+      const lookup = /^https?:\/\//i.test(streamUrl);
+      if (lookup) {
         try {
           rawStations = await requestJson(
             new URL(`/json/stations/byurl/${encodeURIComponent(streamUrl)}`, origin)
@@ -727,23 +730,46 @@ async function searchCommunityRadio(requestUrl) {
         }
       }
       if ((!Array.isArray(rawStations) || !rawStations.length) && query.length >= 2) {
-        const url = new URL("/json/stations/search", origin);
-        url.searchParams.set("name", query);
-        url.searchParams.set("limit", String(limit));
-        url.searchParams.set("offset", String(offset));
-        url.searchParams.set("hidebroken", "true");
-        url.searchParams.set("order", "clickcount");
-        url.searchParams.set("reverse", "true");
-        rawStations = await requestJson(url);
+        const terms = lookup ? [{ name: query }] : radioDirectorySearchTerms(query);
+        const pages = await Promise.allSettled(terms.map(async (search) => {
+          const url = new URL("/json/stations/search", origin);
+          url.search = new URLSearchParams({
+            ...search,
+            limit: String(limit),
+            offset: String(offset),
+            hidebroken: "true",
+            order: "clickcount",
+            reverse: "true",
+          }).toString();
+          const rows = await requestJson(url);
+          if (!Array.isArray(rows)) throw new Error("Radio Browser returned an invalid station list");
+          return rows;
+        }));
+        if (pages.every((page) => page.status === "rejected")) throw pages[0].reason;
+        rawStations = pages.flatMap((page, index) => {
+          if (page.status === "rejected") return [];
+          hasMore ||= !lookup && page.value.length >= limit;
+          if (!index || !terms[index].name) return page.value;
+          return page.value.filter((station) =>
+            matchesRadioQuery(query, station.name, station.language, station.tags));
+        });
       }
-      const stations = Array.isArray(rawStations)
-        ? rawStations.map(normalizeRadioBrowserStation).filter(Boolean)
-        : [];
+      const stations = [];
+      const seen = new Set();
+      for (const raw of Array.isArray(rawStations) ? rawStations : []) {
+        const key = String(raw.stationuuid || raw.url_resolved || raw.url || "");
+        if (seen.has(key)) continue;
+        const station = normalizeRadioBrowserStation(raw);
+        if (!station) continue;
+        seen.add(key);
+        stations.push(station);
+      }
       const payload = {
         stations,
         limit,
         offset,
-        hasMore: stations.length >= limit
+        nextOffset: offset + limit,
+        hasMore,
       };
       radioSearchCache.set(cacheKey, { createdAt: Date.now(), payload });
       return payload;
