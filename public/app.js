@@ -10370,6 +10370,11 @@ function setupInput() {
         if (Number.isInteger(index) && state.drawerContext.items[index]) {
             state.drawerSelectionIndex = index;
         }
+        if (action === "play-song" && state.activeSongMenuIndex !== null) {
+            state.activeSongMenuIndex = null;
+            state.activeSongMenuMode = "actions";
+            renderSongsDrawer();
+        }
         handleSongAction(action, index, {
             playlistId: actionButton.dataset.playlistId || "",
             playlistIndex: actionButton.dataset.playlistIndex || "",
@@ -10868,7 +10873,7 @@ function setupInput() {
             setSongsDrawerOpen(false);
         }
 
-        if (state.activeSongMenuIndex !== null && !event.target.closest?.(".song-row-actions, .song-drawer-context-menu")) {
+        if (state.activeSongMenuIndex !== null && !event.target.closest?.(".song-row-actions, .song-drawer-context-menu, #songs-drawer [data-action='play-song']")) {
             state.activeSongMenuIndex = null;
             state.activeSongMenuMode = "actions";
             renderSongsDrawer();
