@@ -2440,9 +2440,10 @@ async function fetchLibrarySongTracks({ source, contextId = source, keyPrefix = 
 }
 
 async function fetchSongs() {
+    const grouped = state.settings.songsDisplayMode === TRACK_DISPLAY_MODE.ALBUM;
     if (state.settings.songsBrowseScope === "favourite") {
         const songs = await fetchStarredSongs();
-        return state.settings.songsDisplayMode === TRACK_DISPLAY_MODE.ALBUM
+        return grouped
             ? await buildAlbumGroupEntries(songs, { source: BROWSE_MODE.SONGS, contextId: "favourite" })
             : songs;
     }
@@ -2453,7 +2454,7 @@ async function fetchSongs() {
         keyPrefix: "songs",
     });
 
-    return state.settings.songsDisplayMode === TRACK_DISPLAY_MODE.ALBUM
+    return grouped
         ? await buildAlbumGroupEntries(songs, { source: BROWSE_MODE.SONGS, contextId: BROWSE_MODE.SONGS })
         : songs;
 }
@@ -3085,6 +3086,18 @@ function isBrowseCacheValueValid(cacheKey, value) {
     const expectedMode = browseModeFromCacheKey(cacheKey);
     if (value.mode && value.mode !== expectedMode) {
         return false;
+    }
+    if (expectedMode === BROWSE_MODE.SONGS) {
+        const [, scope, display] = cacheKey.split("|");
+        const grouped = display === TRACK_DISPLAY_MODE.ALBUM;
+        const contextId = scope === "favourite"
+            ? grouped ? "favourite" : BROWSE_MODE.STARRED
+            : BROWSE_MODE.SONGS;
+        return value.entries.every((entry) => !isSearchResultEntry(entry) &&
+            entry?.contextId === contextId &&
+            (grouped
+                ? entry?.kind === "album" && Array.isArray(entry.groupTracks)
+                : entry?.kind === "song"));
     }
     return value.entries.every((entry) =>
         !isSearchResultEntry(entry) && entryMatchesBrowseCacheMode(expectedMode, entry)
@@ -3733,11 +3746,13 @@ async function reloadBrowseEntries({ preferredKey = null, animate = false, reset
     progressiveAlbumLoad = null;
     let nextBrowseMode = state.browseMode;
     const nextBrowseCacheKey = getBrowseEntryCacheKey(nextBrowseMode);
+    const songsSelectionChanged = () => nextBrowseMode === BROWSE_MODE.SONGS &&
+        (state.browseMode !== nextBrowseMode || getBrowseEntryCacheKey(nextBrowseMode) !== nextBrowseCacheKey);
     const isSavedRadio = nextBrowseMode === BROWSE_MODE.RADIO;
     let cachedBrowse = isSavedRadio ? null : getBrowseEntryCache(nextBrowseCacheKey);
     if (!cachedBrowse && !isSavedRadio) {
         cachedBrowse = await getPersistentBrowseEntryCache(nextBrowseCacheKey);
-        if (requestId !== browseLoadId) {
+        if (requestId !== browseLoadId || songsSelectionChanged()) {
             return;
         }
         if (cachedBrowse) {
@@ -3822,7 +3837,7 @@ async function reloadBrowseEntries({ preferredKey = null, animate = false, reset
             }
         }
 
-        if (requestId !== browseLoadId) {
+        if (requestId !== browseLoadId || songsSelectionChanged()) {
             return;
         }
 
@@ -3874,7 +3889,7 @@ async function reloadBrowseEntries({ preferredKey = null, animate = false, reset
         setBrowseEntryCache(resolvedBrowseCacheKey);
         updateBrowseMenuCounts();
     } catch (error) {
-        if (requestId !== browseLoadId) {
+        if (requestId !== browseLoadId || songsSelectionChanged()) {
             return;
         }
         console.error(error);
@@ -4461,21 +4476,20 @@ function renderAlbumDropdown() {
 
 function renderSongsDropdown() {
     const allSelected = state.browseMode === BROWSE_MODE.SONGS &&
-        state.settings.songsBrowseScope !== "favourite" &&
-        state.settings.songsDisplayMode === TRACK_DISPLAY_MODE.SONG;
+        state.settings.songsBrowseScope === "all";
     const groupedSelected = state.browseMode === BROWSE_MODE.SONGS &&
         state.settings.songsDisplayMode === TRACK_DISPLAY_MODE.ALBUM;
     const favouriteSelected = state.browseMode === BROWSE_MODE.SONGS && state.settings.songsBrowseScope === "favourite";
     elements.songsDropdown.innerHTML = `
         <div class="browse-dropdown-section">
-            <button class="browse-dropdown-item browse-dropdown-display-mode ${allSelected ? "is-selected" : ""}" data-songs-mode="all-songs">
+            <button class="browse-dropdown-item ${allSelected ? "is-selected" : ""}" data-songs-scope="all" aria-pressed="${allSelected}">
                 <span class="browse-dropdown-label-row">
                     <span class="browse-dropdown-label">All Songs</span>
                     ${renderDropdownCheck(allSelected)}
                 </span>
-                <span class="browse-dropdown-meta">One cover per song</span>
+                <span class="browse-dropdown-meta">Browse all songs</span>
             </button>
-            <button class="browse-dropdown-item browse-dropdown-display-mode ${groupedSelected ? "is-selected" : ""}" data-display-action="songs-display" data-display-mode="${TRACK_DISPLAY_MODE.ALBUM}">
+            <button class="browse-dropdown-item browse-dropdown-display-mode ${groupedSelected ? "is-selected" : ""}" data-display-action="songs-display" aria-pressed="${groupedSelected}">
                 <span class="browse-dropdown-label-row">
                     <span class="browse-dropdown-label">Group by album</span>
                     ${renderDropdownCheck(groupedSelected)}
@@ -4484,7 +4498,7 @@ function renderSongsDropdown() {
             </button>
         </div>
         <div class="browse-dropdown-section">
-            <button class="browse-dropdown-item ${favouriteSelected ? "is-selected" : ""}" data-songs-scope="favourite">
+            <button class="browse-dropdown-item ${favouriteSelected ? "is-selected" : ""}" data-songs-scope="favourite" aria-pressed="${favouriteSelected}">
                 <span class="browse-dropdown-label-row">
                     <span class="browse-dropdown-label">Favourite</span>
                     ${renderDropdownCheck(favouriteSelected)}
@@ -10134,14 +10148,6 @@ function setupInput() {
     });
     elements.songsDropdown.addEventListener("click", async (event) => {
         event.stopPropagation();
-        const modeOption = event.target.closest("button[data-songs-mode]");
-        if (modeOption) {
-            state.settings.songsBrowseScope = "all";
-            state.settings.songsDisplayMode = TRACK_DISPLAY_MODE.SONG;
-            saveSettings();
-            await setBrowseMode(BROWSE_MODE.SONGS);
-            return;
-        }
         const scopeOption = event.target.closest("button[data-songs-scope]");
         if (scopeOption) {
             const requestedScope = scopeOption.dataset.songsScope === "favourite" ? "favourite" : "all";
@@ -10167,10 +10173,15 @@ function setupInput() {
         if (!displayOption) {
             return;
         }
-        state.settings.songsDisplayMode = normalizeTrackDisplayMode(displayOption.dataset.displayMode);
+        state.settings.songsDisplayMode = state.settings.songsDisplayMode === TRACK_DISPLAY_MODE.ALBUM
+            ? TRACK_DISPLAY_MODE.SONG
+            : TRACK_DISPLAY_MODE.ALBUM;
         saveSettings();
         if (state.browseMode === BROWSE_MODE.SONGS) {
+            renderBrowseMenus();
             await reloadBrowseEntries({ animate: false });
+        } else {
+            await setBrowseMode(BROWSE_MODE.SONGS, { activeDropdown: "songs" });
         }
         renderBrowseMenus();
     });
