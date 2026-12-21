@@ -4752,6 +4752,9 @@ function renderSettingsDropdown() {
                 <span class="browse-dropdown-label">Connect</span>
                 <span class="browse-dropdown-meta">${escapeHtml(getConnectionSummaryText())}</span>
             </button>
+            <button class="browse-dropdown-item" data-settings-action="manage-server">
+                <span class="browse-dropdown-label">Manage music sources &amp; backups</span>
+            </button>
             <button class="browse-dropdown-item" data-settings-action="refresh" ${state.connected ? "" : "disabled"}>
                 <span class="browse-dropdown-label">Refresh library</span>
                 <span class="browse-dropdown-meta">Reload albums, songs, and playlists</span>
@@ -10295,6 +10298,10 @@ function setupInput() {
             setConnectModalOpen(true);
             state.activeDropdown = null;
             renderBrowseMenus();
+            return;
+        }
+        if (action === "manage-server") {
+            window.location.assign("/management.html");
             return;
         }
         if (action === "export") {

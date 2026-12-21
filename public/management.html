@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <title>NaviGlass · Manage server</title>
+  <link rel="icon" href="/favicon.svg">
+  <link rel="stylesheet" href="/management.css">
+  <script type="module" src="/management.js"></script>
+</head>
+<body>
+  <header><a href="/" aria-label="Return to player">‹ NaviGlass</a><h1>Manage server</h1><button id="logout" hidden>Sign out</button></header>
+  <main>
+    <p id="status" role="status" aria-live="polite"></p>
+    <section id="login-panel">
+      <h2>Administrator sign-in</h2>
+      <form id="login">
+        <label>Username<input name="username" autocomplete="username" required></label>
+        <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+        <label id="setup-code" hidden>Setup code<input name="setupCode" type="password" autocomplete="off"></label>
+        <div class="actions"><button type="submit">Sign in</button><button id="setup" type="button" hidden>Create first administrator</button></div>
+      </form>
+    </section>
+    <div id="dashboard" hidden>
+      <section>
+        <h2>Music libraries</h2>
+        <div id="libraries"></div>
+        <form id="library">
+          <label>Library<select name="id"><option value="">Add library</option></select></label>
+          <label>Name<input name="name" required></label>
+          <label>Server folder<input name="path" readonly required></label>
+          <div class="actions"><button type="button" id="roots">Browse server folders</button></div>
+          <div id="folders"></div>
+          <label class="inline"><input name="defaultNewUsers" type="checkbox">Give new users access</label>
+          <div class="actions"><button type="submit">Save library</button><button type="button" id="scan">Scan music</button></div>
+        </form>
+        <p class="hint">The initial library folder is controlled by the server configuration. Additional libraries can be created here. Existing folder locations are preserved; use collection restore to relocate them.</p>
+      </section>
+      <section>
+        <h2>Music sources</h2>
+        <div id="sources"></div>
+        <p class="hint">Cloud and NAS files are copied into the server's music storage. Refresh the copy manually or enable daily refresh. Source files are read-only.</p>
+        <form id="cloud">
+          <label>Service<select name="provider"><option value="drive">Google Drive</option><option value="onedrive">OneDrive</option></select></label>
+          <label>Source name<input name="name" required></label>
+          <label>OAuth client ID<input name="clientId" required></label>
+          <label>OAuth client secret<input name="clientSecret" type="password" required></label>
+          <p class="hint">Register this redirect address in the provider's app settings.</p><output id="redirect"></output>
+          <button type="submit">Connect cloud storage</button><a id="authorize" hidden target="_blank" rel="noopener">Open provider sign-in</a>
+        </form>
+        <form id="nas">
+          <h3>NAS (SMB)</h3>
+          <label>Source name<input name="name" required></label>
+          <label>Host or IP address<input name="host" required></label>
+          <label>Username<input name="user" required></label>
+          <label>Password<input name="password" type="password" required></label>
+          <label>Domain (optional)<input name="domain"></label>
+          <button type="submit">Connect NAS</button>
+        </form>
+        <form id="source-folder">
+          <label>Source<select name="id" required></select></label>
+          <label>Remote folder<input name="folder" placeholder="Music"></label>
+          <button type="button" id="remote-list">Browse folders</button>
+          <div id="remote-folders"></div>
+          <label class="inline"><input name="autoSync" type="checkbox" checked>Refresh music daily</label>
+          <button type="submit">Refresh copy</button>
+        </form>
+      </section>
+      <section>
+        <h2>User accounts</h2>
+        <div id="users"></div>
+        <form id="user">
+          <label>Account<select name="id"><option value="">Create user</option></select></label>
+          <label>Username<input name="username" required></label>
+          <label>Name<input name="name" required></label>
+          <label>Password<input name="password" type="password" autocomplete="new-password"></label>
+          <label class="inline"><input name="admin" type="checkbox">Administrator</label>
+          <button type="submit">Save account</button>
+        </form>
+        <form id="access">
+          <label>User<select name="id" required></select></label>
+          <div id="access-libraries"></div>
+          <button type="submit">Save library access</button>
+        </form>
+      </section>
+      <section>
+        <h2>Backup &amp; restore</h2>
+        <p class="hint">Includes accounts, ratings, favourites, playlists, radio, and the indexed collection. Music files are stored separately.</p>
+        <button id="backup">Create backup</button>
+        <button id="refresh">Refresh status</button>
+        <div id="backups"></div>
+        <form id="restore" hidden>
+          <label>Backup file<input name="file" type="file" accept=".db,.ngbackup" required></label>
+          <button type="submit">Review backup</button>
+        </form>
+        <form id="confirm-restore" hidden>
+          <div id="restore-counts"></div>
+          <div id="restore-folders"></div>
+          <label>Original password encryption key (if configured)<input name="encryptionKey" type="password" autocomplete="off"></label>
+          <label>Type RESTORE to replace this server's collection<input name="confirm" required></label>
+          <button class="danger" type="submit">Restore collection</button>
+        </form>
+      </section>
+    </div>
+  </main>
+</body>
+</html>

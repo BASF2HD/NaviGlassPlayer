@@ -6,7 +6,7 @@ NaviGlassPlayer is a standalone, browser-based Navidrome player built around a r
 
 ## Mobile downloads
 
-**[NaviGlass for Android — 0.2.5 APK](https://github.com/BASF2HD/NaviGlass-Mobile/releases/tag/v0.2.5)** · [Mobile website](https://basf2hd.github.io/NaviGlass-Mobile/) · [Source, screenshots and installation guide](https://github.com/BASF2HD/NaviGlass-Mobile)
+**[NaviGlass for Android — 0.2.9 APK](https://github.com/BASF2HD/NaviGlass-Mobile/releases/tag/v0.2.9)** · [Mobile website](https://basf2hd.github.io/NaviGlass-Mobile/) · [Source, screenshots and installation guide](https://github.com/BASF2HD/NaviGlass-Mobile)
 
 Android 10+; local music, optional Navidrome and internet radio, portrait/landscape Cover Flow. This is an early, development-signed release, not a Play Store release. No login is preloaded. Please report Android issues in the mobile repository. The APK is hosted/versioned there while this main repository remains the shared NaviGlass discovery hub; existing desktop downloads are unchanged.
 
@@ -219,3 +219,27 @@ Full deployment notes are in [docs/deployment.md](docs/deployment.md).
 - For mounted libraries, set `--music-folder` to the real library root, for example `/mnt/music`, not an empty child such as `/mnt/music/Music`.
 - Navidrome upstream project: [navidrome/navidrome](https://github.com/navidrome/navidrome)
 - Smart playlist templates are in [smart-playlists](smart-playlists).
+
+## Manage a music server and move your collection
+
+Open **Settings → Manage music sources & backups** (or `/management.html`) on a managed NaviGlass server. Sign in with a Navidrome administrator account. The same responsive screen is accessible from NaviGlass Mobile Settings through the phone's HTTPS browser, including cloud sign-in and backup downloads.
+
+- **Music libraries:** browse server-mounted folders, add a library, and request a library scan. The original library folder is controlled by the server; existing library locations can be remapped during a restore to preserve song and album IDs.
+- **Accounts:** create accounts, edit names and roles, and grant access to particular libraries.
+- **Music sources:** browse a NAS via SMB or authorize Google Drive or OneDrive using a registered OAuth client and the exact redirect URI displayed in the manager. Copy the desired folder into the server's persistent source storage, then add it as a library. Refresh the copy when music changes, or enable daily refresh. Copies never delete remote music; the server needs sufficient local disk space. An already mounted NAS is also usable directly as an allowed library root.
+- **Backup:** download a `.ngbackup` archive. It contains a consistent SQLite snapshot of accounts, favourites, playlists (including smart playlist definitions), ratings, radio, library records and indexed metadata. The archive includes a checksum and record counts and, when configured, the original Navidrome configuration. Keep it private and store a second copy separately. Music files themselves need to be retained or backed up independently.
+- **Restore:** on a managed installation, upload the archive (or a Navidrome `.db` backup), check the displayed counts, map each music folder, enter the original password encryption key if one was configured, and type `RESTORE`. Restore validates that every previously available song file exists at its mapped location. It makes a backup of the target before replacing the database and retains the previous database for rollback. Sign in with the restored account after completion.
+
+### Single-installation deployment
+
+With Docker and Compose installed, clone the repository and run:
+
+```sh
+./scripts/install-managed.sh /absolute/path/to/music
+```
+
+The installer creates persistent service and cloud-copy directories, generates a private first-administrator setup code, and starts the packaged NaviGlass and Navidrome 0.62.0 service. Open `http://127.0.0.1:8787/management.html` to create the first administrator. For remote access, configure an HTTPS reverse proxy to the published local port and set `NAVIGLASS_PUBLIC_ORIGIN` to that HTTPS origin in `.env.managed`; the mobile player connects to `<origin>/navidrome`. Restart with the same `docker compose --env-file .env.managed -f compose.managed.yaml up -d` command. Retain `.env.managed`, the `managed-data` directory, the cloud-copy directory and the original music separately for upgrades. The Docker compose service mounts original music read-only.
+
+### Existing Navidrome installations
+
+An existing NaviGlass proxy can enable the management page without replacing Navidrome by setting `NAVIGLASS_MANAGEMENT_DATA_DIR` (private writable state), `NAVIGLASS_NAVIDROME_DB` (readable live database), `NAVIGLASS_NAVIDROME_CONFIG` (optional readable configuration), `NAVIDROME_ORIGIN`, and `NAVIGLASS_MUSIC_ROOTS` (colon-separated allowed folders). Set `NAVIGLASS_STORAGE_DIR` (writable by NaviGlass and readable by Navidrome), `NAVIGLASS_PUBLIC_ORIGIN` and install `python3`/`rclone` for copying cloud/NAS sources. In-place database restore is available through the single-installation supervisor, which owns and safely stops its own Navidrome process.

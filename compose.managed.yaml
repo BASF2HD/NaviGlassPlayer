@@ -1,0 +1,24 @@
+services:
+  naviglass:
+    build:
+      context: .
+      dockerfile: Dockerfile.managed
+    init: true
+    restart: unless-stopped
+    user: "${NAVIGLASS_UID:-1000}:${NAVIGLASS_GID:-1000}"
+    environment:
+      NAVIGLASS_SETUP_CODE: ${NAVIGLASS_SETUP_CODE:?Run scripts/install-managed.sh first}
+      NAVIGLASS_PUBLIC_ORIGIN: ${NAVIGLASS_PUBLIC_ORIGIN:-http://127.0.0.1:8787}
+    ports:
+      - "${NAVIGLASS_BIND:-127.0.0.1}:${NAVIGLASS_PORT:-8787}:8787"
+    volumes:
+      - "${NAVIGLASS_HOST_MUSIC:?Select a music folder}:/music:ro"
+      - "${NAVIGLASS_HOST_STATE:-./managed-data}:/state"
+      - "${NAVIGLASS_HOST_SOURCES:-./managed-sources}:/sources"
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:8787/api/manage/status').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 90s
+    stop_grace_period: 45s

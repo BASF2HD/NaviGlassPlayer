@@ -1,1 +1,5 @@
 .cache/
+.env.managed
+managed-data/
+managed-sources/
+__pycache__/

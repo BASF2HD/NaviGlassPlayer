@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.12
+
+- Add administrator management for server libraries, accounts and library permissions.
+- Add portable database backups, daily backups, and validated collection restore in the managed installation.
+- Add read-only Google Drive, OneDrive and SMB source connections with server-side music copies.
+- Add the combined NaviGlass and Navidrome Docker installation.
+
 ## 0.1.1 — 2026-10-11
 
 - Fix favourite song playback grouped by album restarting a finished album

@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream/promises";
 import { probeRadioNowPlaying } from "./radio-now-playing.mjs";
 import { matchesRadioQuery, radioDirectorySearchTerms } from "./public/radio-search.js";
+import { createManagementHandler } from "./management/manager.mjs";
 
 const rootDir = fileURLToPath(new URL(".", import.meta.url));
 const publicDir = join(rootDir, "public");
@@ -19,6 +20,8 @@ const defaultNavidromeOrigin =
 const allowClientOriginOverride = /^(1|true|yes)$/i.test(
   process.env.ALLOW_CLIENT_ORIGIN_OVERRIDE || ""
 );
+let managementHandler = process.env.NAVIGLASS_MANAGED_RUNTIME ? null : createManagementHandler();
+export function setManagementHandler(handler) { managementHandler = handler; }
 const radioBrowserOrigins = [
   "https://de1.api.radio-browser.info",
   "https://fi1.api.radio-browser.info",
@@ -889,6 +892,12 @@ function proxyToNavidrome(req, res, requestUrl) {
 
 export const server = createServer(async (req, res) => {
   const requestUrl = new URL(req.url || "/", `http://${req.headers.host || host}`);
+
+  if (requestUrl.pathname.startsWith("/api/manage/")) {
+    if (managementHandler) await managementHandler(req, res, requestUrl);
+    else writeJson(res, 503, { error: "Server management is unavailable on this deployment" });
+    return;
+  }
 
   if (requestUrl.pathname.startsWith("/navidrome/")) {
     proxyToNavidrome(req, res, requestUrl);

@@ -1,0 +1,9 @@
+FROM deluan/navidrome:0.62.0
+RUN apk add --no-cache nodejs python3 rclone ca-certificates
+WORKDIR /opt/naviglass
+COPY package.json server.mjs radio-now-playing.mjs ./
+COPY public ./public
+COPY management ./management
+ENV HOST=0.0.0.0 PORT=8787 NAVIGLASS_STATE=/state HOME=/tmp
+EXPOSE 8787
+ENTRYPOINT ["node", "management/managed-server.mjs"]
