@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.13
+
+- Open server management in a draggable player dialog, with compact tabs and contextual help for account, source and backup controls.
+- Reuse connected OneDrive accounts and select the account’s main drive, with folder browsing and full source paths.
+- Show import progress and automatically index and refresh the player as copied songs become available.
+- Create library names from folder locations and support removal of additional libraries with a collection backup first.
+- Review saved or uploaded backups before restoring to a managed installation.
+
 ## 0.1.12
 
 - Add administrator management for server libraries, accounts and library permissions.

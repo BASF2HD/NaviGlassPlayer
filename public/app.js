@@ -31,7 +31,7 @@ import {
 import { audioStreamParams, isTimeInRanges, needsSeekRecovery, streamElapsed, streamDuration, needsServerOffsetSeek } from "./audio-seek.js?v=3";
 import { browserPlaybackProfile, createPlaybackDecisions, decisionStreamParams } from "./navidrome-playback.js?v=2";
 import { normalizeRepeatMode, nextRepeatMode, buildPlaybackOrder, playbackStep, samePlaybackQueue } from "./playback-order.js?v=1";
-import { createAudioOutputSettings } from "./audio-output.js?v=1";
+import { createAudioOutputSettings } from "./audio-output.js?v=2";
 import { metadataText, readMusicMetadata, commonAlbumYear, albumTitleWithYear, readRadioStreamMetadata } from "./music-metadata.js?v=4";
 import { createRequestQueue } from "./request-queue.js?v=1";
 
@@ -3539,6 +3539,56 @@ async function ensureDrawerContext() {
     }
 }
 
+let managedImportTimer = 0;
+let managedRevisionRequest = null;
+let managedSeenScope = "";
+let managedSeenRevision = null;
+let managedWatchRequested = false;
+function checkManagedLibrary({ refresh = true } = {}) {
+    if (!state.connected) return Promise.resolve();
+    if (managedRevisionRequest) { managedWatchRequested = true; return managedRevisionRequest; }
+    managedRevisionRequest = (async () => {
+        let managed = false, activeImport = false;
+        try {
+            const response = await fetch("/api/manage/status", { cache: "no-store" });
+            if (!response.ok) return;
+            const info = await response.json();
+            if (!info.available || !Number.isFinite(info.libraryRevision)) return;
+            managed = true; activeImport = info.importRunning;
+            const scope = getLibraryCacheScope();
+            if (managedSeenScope !== scope) {
+                managedSeenScope = scope;
+                managedSeenRevision = null;
+            }
+            const key = `naviglass-managed-revision:${scope}`;
+            const revision = String(info.libraryRevision);
+            // Every open player tracks its own revision, even if another tab updated localStorage.
+            let previous = managedSeenRevision;
+            if (previous === null) { try { previous = localStorage.getItem(key); } catch {} }
+            if (previous !== revision) {
+                invalidateLibraryCaches();
+                if (refresh) {
+                    renderBrowseMenus();
+                    await reloadBrowseEntries({ animate: false });
+                    void warmMenus();
+                }
+            }
+            managedSeenRevision = revision;
+            try { localStorage.setItem(key, revision); } catch {}
+        } catch { /* Normal playback continues if management is unavailable. */ }
+        finally {
+            window.clearTimeout(managedImportTimer);
+            const followUp = managedWatchRequested;
+            managedWatchRequested = false;
+            managedImportTimer = managed || followUp ? window.setTimeout(() => {
+                managedImportTimer = 0;
+                void checkManagedLibrary();
+            }, followUp ? 0 : activeImport ? 3000 : 15000) : 0;
+        }
+    })().finally(() => { managedRevisionRequest = null; });
+    return managedRevisionRequest;
+}
+
 async function connect({ onAuthenticated } = {}) {
     state.settings.serverUrl = normalizeServerUrl(state.settings.serverUrl);
     saveSettings();
@@ -3574,6 +3624,7 @@ async function connect({ onAuthenticated } = {}) {
     }
     hideStatus();
     renderBrowseMenus();
+    await checkManagedLibrary({ refresh: false });
     await reloadBrowseEntries({ animate: false });
     warmMenus();
     flashStatus(`Connected to ${state.settings.serverUrl}`);
@@ -4753,7 +4804,7 @@ function renderSettingsDropdown() {
                 <span class="browse-dropdown-meta">${escapeHtml(getConnectionSummaryText())}</span>
             </button>
             <button class="browse-dropdown-item" data-settings-action="manage-server">
-                <span class="browse-dropdown-label">Manage music sources &amp; backups</span>
+                <span class="browse-dropdown-label">Music source &amp; Backup</span>
             </button>
             <button class="browse-dropdown-item" data-settings-action="refresh" ${state.connected ? "" : "disabled"}>
                 <span class="browse-dropdown-label">Refresh library</span>
@@ -7319,7 +7370,49 @@ function coverDragStepThreshold() {
     return clamp(Math.round(refSpan * 0.1), 30, 48);
 }
 
+function resetDialogPosition(card) {
+    card.style.removeProperty("--dialog-offset-x");
+    card.style.removeProperty("--dialog-offset-y");
+}
+
+function enableDialogDragging(card) {
+    const header = card.querySelector(".connect-header");
+    let drag = null;
+    function finish(event) {
+        if (!drag || event.pointerId !== drag.id) return;
+        drag = null;
+        header.classList.remove("is-dragging");
+        if (header.hasPointerCapture(event.pointerId)) header.releasePointerCapture(event.pointerId);
+    }
+    header.addEventListener("pointerdown", event => {
+        if (!event.isPrimary || event.button !== 0 || event.target.closest("button, input, select, a")) return;
+        const bounds = card.getBoundingClientRect();
+        drag = {
+            id: event.pointerId, x: event.clientX, y: event.clientY, bounds,
+            offsetX: Number.parseFloat(card.style.getPropertyValue("--dialog-offset-x")) || 0,
+            offsetY: Number.parseFloat(card.style.getPropertyValue("--dialog-offset-y")) || 0,
+        };
+        header.setPointerCapture(event.pointerId);
+        header.classList.add("is-dragging");
+        event.preventDefault();
+    });
+    header.addEventListener("pointermove", event => {
+        if (!drag || event.pointerId !== drag.id) return;
+        const { bounds, offsetX, offsetY, x, y } = drag;
+        const dx = clamp(event.clientX - x, -bounds.left, innerWidth - bounds.right);
+        const dy = clamp(event.clientY - y, -bounds.top, innerHeight - bounds.bottom);
+        card.style.setProperty("--dialog-offset-x", `${offsetX + dx}px`);
+        card.style.setProperty("--dialog-offset-y", `${offsetY + dy}px`);
+    });
+    for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) header.addEventListener(type, finish);
+    window.addEventListener("resize", () => {
+        if (drag) finish({ pointerId: drag.id });
+        resetDialogPosition(card);
+    });
+}
+
 function setConnectModalOpen(open) {
+    if (open && elements.connectModal.classList.contains("hidden")) resetDialogPosition(elements.connectModal.querySelector(".connect-card"));
     elements.connectModal.classList.toggle("hidden", !open);
     elements.connectModal.setAttribute("aria-hidden", String(!open));
     setConnectPasswordVisible(false);
@@ -10301,7 +10394,14 @@ function setupInput() {
             return;
         }
         if (action === "manage-server") {
-            window.location.assign("/management.html");
+            state.activeDropdown = null;
+            renderBrowseMenus();
+            const dialog = document.getElementById("manage-dialog");
+            const frame = document.getElementById("manage-frame");
+            if (!frame.getAttribute("src")) frame.src = "/management.html?embedded=1&v=management-help-6";
+            resetDialogPosition(dialog);
+            dialog.showModal();
+            void checkManagedLibrary();
             return;
         }
         if (action === "export") {
@@ -10323,6 +10423,17 @@ function setupInput() {
     elements.btnDrawerClose.addEventListener("click", () => setSongsDrawerOpen(false));
     elements.songsDrawerBackdrop.addEventListener("click", () => setSongsDrawerOpen(false));
     elements.btnSongInfoClose.addEventListener("click", hideSongInfo);
+    const manageDialog = document.getElementById("manage-dialog");
+    enableDialogDragging(manageDialog);
+    enableDialogDragging(elements.connectModal.querySelector(".connect-card"));
+    document.getElementById("btn-manage-close").addEventListener("click", () => manageDialog.close());
+    manageDialog.addEventListener("click", event => { if (event.target === manageDialog) manageDialog.close(); });
+    manageDialog.addEventListener("close", () => { void checkManagedLibrary(); });
+    window.addEventListener("message", event => {
+        if (event.origin !== location.origin || event.source !== document.getElementById("manage-frame").contentWindow) return;
+        if (event.data === "naviglass-close-management") manageDialog.close();
+        else if (["naviglass-import-started", "naviglass-library-changed"].includes(event.data)) void checkManagedLibrary();
+    });
     elements.btnConnectClose.addEventListener("click", () => setConnectModalOpen(false));
     elements.btnConnectCancel.addEventListener("click", () => setConnectModalOpen(false));
     elements.btnConnectPasswordToggle.addEventListener("click", () => {
@@ -10922,6 +11033,7 @@ function setupInput() {
 
     window.addEventListener("keydown", (event) => {
         if (event.key === "Escape") {
+            if (manageDialog.open) { manageDialog.close(); return; }
             if (state.playerFullscreen || getFullscreenElement()) {
                 setPlayerFullscreen(false);
             } else if (!elements.exportModal.classList.contains("hidden")) {

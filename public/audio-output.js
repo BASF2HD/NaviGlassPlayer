@@ -106,9 +106,9 @@ export function createAudioOutputSettings(audio) {
     const root = document.createElement("div"); root.className = "audio-output-settings";
     const label = document.createElement("label"); label.textContent = "Audio output / USB DAC";
     const select = document.createElement("select"); select.id = "audio-output-select"; label.htmlFor = select.id;
-    const buttons = document.createElement("div"); buttons.className = "settings-stepper";
-    const choose = document.createElement("button"); choose.type = "button"; choose.className = "settings-step-btn";
-    const refresh = document.createElement("button"); refresh.type = "button"; refresh.className = "settings-step-btn"; refresh.textContent = "Refresh devices";
+    const buttons = document.createElement("div"); buttons.className = "audio-output-actions";
+    const choose = document.createElement("button"); choose.type = "button"; choose.className = "browse-dropdown-item browse-dropdown-label";
+    const refresh = document.createElement("button"); refresh.type = "button"; refresh.className = "browse-dropdown-item browse-dropdown-label"; refresh.textContent = "Refresh devices";
     const hint = document.createElement("p"); hint.className = "audio-output-hint";
     const status = document.createElement("p"); status.className = "audio-output-status"; status.setAttribute("role", "status");
     buttons.append(choose, refresh); root.append(label, select, buttons, hint, status);

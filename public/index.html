@@ -16,7 +16,7 @@
     <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg?v=20261121-coverflow-play">
     <link rel="apple-touch-icon" href="/naviglassplayer-logo.svg">
 
-    <link rel="stylesheet" href="/styles.css?v=20261213-drawer-touch">
+    <link rel="stylesheet" href="/styles.css?v=movable-dialog-preview-1">
 </head>
 <body>
     <div id="app">
@@ -350,6 +350,16 @@
         <span id="status-text">Connecting…</span>
     </div>
 
+    <dialog id="manage-dialog" class="management-dialog" aria-labelledby="manage-title">
+        <div class="connect-header">
+            <div id="manage-title" class="connect-title" title="Drag the title bar to move this dialog">Music source &amp; Backup</div>
+            <button id="btn-manage-close" class="drawer-close-btn" type="button" aria-label="Close management dialog" title="Close server management">
+                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M18.3 5.71 12 12l6.3 6.29-1.41 1.41L10.59 13.4 4.29 19.7 2.88 18.29 9.17 12 2.88 5.71 4.29 4.29l6.3 6.3 6.29-6.3z"/></svg>
+            </button>
+        </div>
+        <iframe id="manage-frame" title="Music server management" referrerpolicy="same-origin"></iframe>
+    </dialog>
+
     <div id="connect-modal" class="connect-modal hidden" aria-hidden="true">
         <div class="connect-card">
             <div class="connect-header">
@@ -455,6 +465,6 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.11.5/gsap.min.js"></script>
 
     <!-- App modules -->
-    <script type="module" src="/app.js?v=songs-scope-grouping-2"></script>
+    <script type="module" src="/app.js?v=management-help-6"></script>
 </body>
 </html>

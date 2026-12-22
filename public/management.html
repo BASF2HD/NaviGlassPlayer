@@ -4,105 +4,130 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
-  <title>NaviGlass · Manage server</title>
+  <title>NaviGlass · Music source &amp; Backup</title>
   <link rel="icon" href="/favicon.svg">
-  <link rel="stylesheet" href="/management.css">
-  <script type="module" src="/management.js"></script>
+  <link rel="stylesheet" href="/management.css?v=management-help-6">
+  <script type="module" src="/management.js?v=management-help-6"></script>
 </head>
 <body>
-  <header><a href="/" aria-label="Return to player">‹ NaviGlass</a><h1>Manage server</h1><button id="logout" hidden>Sign out</button></header>
+  <header id="page-header"><a href="/" aria-label="Return to player">‹ NaviGlass</a><h1>Music source &amp; Backup</h1></header>
   <main>
-    <p id="status" role="status" aria-live="polite"></p>
     <section id="login-panel">
-      <h2>Administrator sign-in</h2>
+      <h2 data-help-icon data-help="Sign in with an existing Navidrome administrator account to manage this server.">Administrator sign-in</h2>
       <form id="login">
-        <label>Username<input name="username" autocomplete="username" required></label>
-        <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
-        <label id="setup-code" hidden>Setup code<input name="setupCode" type="password" autocomplete="off"></label>
-        <div class="actions"><button type="submit">Sign in</button><button id="setup" type="button" hidden>Create first administrator</button></div>
+        <label data-help="Enter your Navidrome administrator username.">Username<input name="username" autocomplete="username" required></label>
+        <label data-help="Enter the password for your Navidrome administrator account.">Password<input name="password" type="password" autocomplete="current-password" required></label>
+        <label id="setup-code" data-help="The setup code is provided when a new combined NaviGlass server is installed." hidden>Setup code<input name="setupCode" type="password" autocomplete="off"></label>
+        <div class="actions"><button class="primary" type="submit" data-help="Open server management using your administrator account.">Sign in</button><button id="setup" type="button" data-help="Create the first administrator on a newly installed server." hidden>Create first administrator</button></div>
       </form>
     </section>
     <div id="dashboard" hidden>
-      <section>
-        <h2>Music libraries</h2>
-        <div id="libraries"></div>
+      <nav class="tabs" aria-label="Server settings">
+        <button type="button" data-tab="music" data-help="Add music folders and cloud accounts, and manage library imports and syncing." aria-selected="true">Music sources</button>
+        <button type="button" data-tab="accounts" data-help="Create listening accounts and assign which music libraries each account can access." aria-selected="false">Users</button>
+        <button type="button" data-tab="backup" data-help="Back up or restore your favourites, playlists, accounts, radio and library metadata." aria-selected="false">Backup &amp; restore</button>
+      </nav>
+      <div class="toolbar"><button id="refresh" type="button" data-help="Reload the management information and current sync status." class="text-button">Refresh</button><button id="logout" class="text-button" data-help="End this administrator management session." hidden>Sign out</button></div>
+      <section id="tab-music" data-panel="music">
+        <div id="sync-progress-panel" hidden>
+          <h2 data-help-icon data-help="Shows copying and indexing progress. Music becomes available as Navidrome indexes it, even if you close this dialog.">Music sync</h2>
+          <div id="sync-jobs"></div>
+          <button id="sync-done" class="primary" data-help="Return to your music sources after the import finishes." type="button" hidden>Done</button>
+        </div>
+        <div id="music-content">
+        <div class="section-heading"><h2 data-help-icon data-help="These are the libraries indexed by Navidrome and available in the player. Each row shows its number of songs.">My music</h2><button type="button" id="scan" class="text-button" data-help="Ask Navidrome to look for new or changed music in its registered libraries.">Scan music</button></div>
+        <div id="libraries" class="list"></div>
+        <div id="connected-sources" hidden><div class="section-heading add-heading"><h2 data-help-icon data-help="These are authorized cloud or NAS accounts. Choose a folder to import music from that connection without signing in again.">Connected sources</h2></div><div id="sources" class="list"></div></div>
+        <div id="add-music-panel">
+        <div class="section-heading add-heading"><h2 data-help-icon data-help="Choose where your music is stored, then select a folder to add it to the player.">Add music</h2></div>
+        <label data-help="Choose a server folder, Google Drive, OneDrive or NAS as the music location.">Location<select id="source-type"><option value="folder">Server or synced folder</option><option value="drive">Google Drive</option><option value="onedrive">OneDrive</option><option value="smb">NAS (SMB)</option></select></label>
         <form id="library">
-          <label>Library<select name="id"><option value="">Add library</option></select></label>
-          <label>Name<input name="name" required></label>
-          <label>Server folder<input name="path" readonly required></label>
-          <div class="actions"><button type="button" id="roots">Browse server folders</button></div>
+          <input name="id" type="hidden">
+          <label data-help="Enter an accessible server folder path or select one using Browse folders.">Folder location<input name="path" required placeholder="Enter or choose a server folder"></label>
+          <button type="button" id="roots" class="text-button" data-help="Browse the music folders available on this server.">Browse folders</button>
           <div id="folders"></div>
-          <label class="inline"><input name="defaultNewUsers" type="checkbox">Give new users access</label>
-          <div class="actions"><button type="submit">Save library</button><button type="button" id="scan">Scan music</button></div>
+          <label class="inline" data-help="Automatically allow newly created regular users to listen to this library."><input name="defaultNewUsers" type="checkbox">Give new users access</label>
+          <div class="actions"><button class="primary" type="submit" data-help="Save this folder as a Navidrome library and scan its music.">Save music source</button><button type="button" id="cancel-library" data-help="Discard the changes and return to adding a library." hidden>Cancel edit</button></div>
         </form>
-        <p class="hint">The initial library folder is controlled by the server configuration. Additional libraries can be created here. Existing folder locations are preserved; use collection restore to relocate them.</p>
-      </section>
-      <section>
-        <h2>Music sources</h2>
-        <div id="sources"></div>
-        <p class="hint">Cloud and NAS files are copied into the server's music storage. Refresh the copy manually or enable daily refresh. Source files are read-only.</p>
-        <form id="cloud">
-          <label>Service<select name="provider"><option value="drive">Google Drive</option><option value="onedrive">OneDrive</option></select></label>
-          <label>Source name<input name="name" required></label>
-          <label>OAuth client ID<input name="clientId" required></label>
-          <label>OAuth client secret<input name="clientSecret" type="password" required></label>
-          <p class="hint">Register this redirect address in the provider's app settings.</p><output id="redirect"></output>
-          <button type="submit">Connect cloud storage</button><a id="authorize" hidden target="_blank" rel="noopener">Open provider sign-in</a>
+        <form id="cloud" hidden>
+          <input name="provider" type="hidden" value="drive">
+          <p class="hint" id="cloud-hint">Sign in through your cloud provider and approve read-only access to music.</p>
+          <div class="actions"><button class="primary" id="cloud-connect" type="submit" data-help="Connect your cloud account or browse folders using an established connection.">Sign in with Google</button><button type="button" id="cloud-another" class="text-button" data-help="Sign in with a different cloud account." hidden>Connect another account</button></div>
         </form>
-        <form id="nas">
-          <h3>NAS (SMB)</h3>
-          <label>Source name<input name="name" required></label>
-          <label>Host or IP address<input name="host" required></label>
-          <label>Username<input name="user" required></label>
-          <label>Password<input name="password" type="password" required></label>
-          <label>Domain (optional)<input name="domain"></label>
-          <button type="submit">Connect NAS</button>
+        <div id="cloud-progress" class="actions" hidden>
+          <a id="authorize" data-help="Open the provider authorization page if it did not open automatically." hidden target="_blank" rel="noopener">Open provider sign-in</a>
+          <button id="cancel-cloud" type="button" data-help="Cancel the current cloud sign-in attempt." class="text-button" hidden>Cancel sign-in</button>
+        </div>
+        <details id="advanced-cloud" hidden><summary data-help="Use registered application credentials when cloud sign-in requires a custom server integration.">Advanced connection setup</summary>
+          <form id="cloud-advanced" autocomplete="off">
+            <label data-help="Enter the OAuth application identifier issued by Google or Microsoft.">Application client ID<input name="applicationId" type="text" autocomplete="off" required></label>
+            <label data-help="Enter the secret issued for that registered OAuth application.">Application client secret<input name="applicationSecret" type="password" autocomplete="new-password" required></label>
+            <output id="redirect"></output>
+            <button type="submit" data-help="Start cloud authorization using the registered application details.">Connect registered application</button>
+          </form>
+        </details>
+        <form id="nas" hidden>
+          <label data-help="Enter your NAS hostname or network IP address.">Host or IP address<input name="host" required></label>
+          <label data-help="Enter the NAS account username with read access to your music shares.">Username<input name="user" required></label>
+          <label data-help="Enter the password for the NAS account.">Password<input name="password" type="password" required></label>
+          <label data-help="Enter a Windows network or SMB domain only if your NAS requires one.">Domain (optional)<input name="domain"></label>
+          <button class="primary" type="submit" data-help="Save the NAS connection so you can browse its music folders.">Connect NAS</button>
         </form>
-        <form id="source-folder">
-          <label>Source<select name="id" required></select></label>
-          <label>Remote folder<input name="folder" placeholder="Music"></label>
-          <button type="button" id="remote-list">Browse folders</button>
+        </div>
+        <form id="source-folder" hidden>
+          <div class="section-heading add-heading"><h2 data-help-icon data-help="Select the cloud or NAS folder containing your music. Import copies its music to the server and indexes it automatically.">Choose music to import</h2><button id="close-source-folder" type="button" data-help="Return to your list of music sources." class="text-button">Back</button></div>
+          <label data-help="Choose which authorized cloud or NAS account to browse.">Connected source<select name="id" required></select></label>
+          <label data-help="Enter or browse to the folder whose music you want to import. An empty path selects the source root.">Music folder<input name="folder" placeholder="Music"></label>
+          <div class="actions"><button type="button" id="remote-root" class="text-button" data-help="Return to the top level of the selected cloud or NAS source.">Root</button><button type="button" id="remote-up" class="text-button" data-help="Go back to the parent folder.">Up one folder</button><button type="button" id="remote-list" class="text-button" data-help="Reload the folders and music-file count at this location.">Refresh folders</button></div>
+          <p class="hint" id="remote-summary" role="status"></p>
           <div id="remote-folders"></div>
-          <label class="inline"><input name="autoSync" type="checkbox" checked>Refresh music daily</label>
-          <button type="submit">Refresh copy</button>
+          <label class="inline" data-help="Check this folder daily and copy new or changed music to your server."><input name="autoSync" type="checkbox" checked>Refresh music daily</label>
+          <button class="primary" type="submit" data-help="Start copying and indexing this folder. Songs appear in the player during the import.">Import music to player</button>
         </form>
+        </div>
       </section>
-      <section>
-        <h2>User accounts</h2>
-        <div id="users"></div>
+      <section id="tab-accounts" data-panel="accounts" hidden>
+        <h2 data-help-icon data-help="Create or edit the username, display name, password and administrator role used to sign in to NaviGlass and Navidrome.">User accounts</h2>
+        <div id="users" class="list"></div>
         <form id="user">
-          <label>Account<select name="id"><option value="">Create user</option></select></label>
-          <label>Username<input name="username" required></label>
-          <label>Name<input name="name" required></label>
-          <label>Password<input name="password" type="password" autocomplete="new-password"></label>
-          <label class="inline"><input name="admin" type="checkbox">Administrator</label>
-          <button type="submit">Save account</button>
+          <label data-help="Choose an existing account to edit, or Create user to add someone new.">Select account<select name="id"><option value="">Create user</option></select></label>
+          <label data-help="The unique username this person uses to sign in.">Username<input name="username" required></label>
+          <label data-help="The person’s display name.">Display name<input name="name" required></label>
+          <label data-help="Set a password for a new account, or leave it blank when editing to keep the current password.">Password<input name="password" type="password" autocomplete="new-password"></label>
+          <label class="inline" data-help="Administrators can manage the server and automatically have access to all music libraries."><input name="admin" type="checkbox">Administrator</label>
+          <button class="primary" type="submit" data-help="Create the new sign-in account or save changes to the selected account.">Save account</button>
         </form>
-        <form id="access">
-          <label>User<select name="id" required></select></label>
+        <form id="access" class="separated">
+          <h2 data-help-icon data-help="Assign the libraries a regular user can browse and play. Administrators automatically have access to every library.">Library permissions</h2>
+          <label data-help="Choose a listening account to manage its library permissions.">Select user<select name="id" required></select></label>
           <div id="access-libraries"></div>
-          <button type="submit">Save library access</button>
+          <button id="save-access" class="primary" type="submit" data-help="Save the selected libraries this user may browse and play.">Save permissions</button>
         </form>
       </section>
-      <section>
-        <h2>Backup &amp; restore</h2>
-        <p class="hint">Includes accounts, ratings, favourites, playlists, radio, and the indexed collection. Music files are stored separately.</p>
-        <button id="backup">Create backup</button>
-        <button id="refresh">Refresh status</button>
-        <div id="backups"></div>
-        <form id="restore" hidden>
-          <label>Backup file<input name="file" type="file" accept=".db,.ngbackup" required></label>
-          <button type="submit">Review backup</button>
-        </form>
-        <form id="confirm-restore" hidden>
-          <div id="restore-counts"></div>
-          <div id="restore-folders"></div>
-          <label>Original password encryption key (if configured)<input name="encryptionKey" type="password" autocomplete="off"></label>
-          <label>Type RESTORE to replace this server's collection<input name="confirm" required></label>
-          <button class="danger" type="submit">Restore collection</button>
-        </form>
+      <section id="tab-backup" data-panel="backup" hidden>
+        <h2 data-help-icon data-help="Backups preserve accounts, favourites, playlists, radio and indexed music metadata so the collection can be restored on another server.">Collection backups</h2>
+        <p class="hint">Favourites, playlists, radio, accounts and music information. Keep your original music files separately.</p>
+        <div class="actions"><button class="primary" id="backup" data-help="Create a verified snapshot of the current Navidrome collection database.">Create backup</button><button id="restore-open" data-help="Select a saved or uploaded collection backup and review it before restoring.">Restore collection</button></div>
+        <div id="backups" class="list"></div>
+        <div id="restore-panel" class="separated" hidden>
+          <h2 data-help-icon data-help="Restore replaces the indexed collection on a managed server. Your original music files must be available in the mapped folders.">Restore collection</h2>
+          <p id="restore-unavailable" class="hint" hidden>This server supports backups. To restore a collection, open the management dialog on a combined NaviGlass installation.</p>
+          <form id="restore-saved" hidden><label data-help="Choose an existing backup stored on this server.">Saved backup<select name="name" required></select></label><button type="submit" data-help="Verify this backup and display its contents before restoring.">Review saved backup</button></form>
+          <form id="restore" hidden>
+            <label data-help="Choose a NaviGlass portable backup or Navidrome SQLite database from your device.">Or upload a backup<input name="file" type="file" accept=".db,.ngbackup" required></label>
+            <button type="submit" data-help="Validate the uploaded backup before showing the restoration options.">Review uploaded backup</button>
+          </form>
+          <form id="confirm-restore" hidden>
+            <div id="restore-counts" class="restore-counts"></div>
+            <div id="restore-folders"></div>
+            <label id="encryption-label" data-help="If the original Navidrome database used a custom password encryption key, enter the same key so restored accounts can sign in." hidden>Original password encryption key<input name="encryptionKey" type="password" autocomplete="off"></label>
+            <label data-help="Type RESTORE to confirm replacement of the target collection. NaviGlass first makes a backup of the current database.">Type RESTORE to replace this server's collection<input name="confirm" required></label>
+            <button class="danger" type="submit" data-help="Restore the verified collection after checking the mapped music folders.">Restore collection</button>
+          </form>
+        </div>
       </section>
     </div>
+    <p id="status" role="status" aria-live="polite"></p>
   </main>
 </body>
 </html>
