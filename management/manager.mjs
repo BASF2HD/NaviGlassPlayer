@@ -131,6 +131,7 @@ export function createManagementHandler({
     };
     const attempts = new Map();
     const jobs = new Map();
+    const mounts = new Map();
     const uploads = new Map();
     let exclusiveOperation = false;
     let remoteUpdates = Promise.resolve();
@@ -510,7 +511,57 @@ export function createManagementHandler({
         markLibraryChanged();
     }
 
-    async function synchronize(id, folder, autoSync = false, session = null) {
+    async function unmountRemote(entry) {
+        const existing = mounts.get(entry.id);
+        if (existing) {
+            mounts.delete(entry.id);
+            existing.kill("SIGTERM");
+        }
+        if (process.platform === "linux" && entry.localPath) {
+            await command("fusermount3", ["-u", entry.localPath], { timeout: 5000 }).catch(() =>
+                command("fusermount", ["-u", entry.localPath], { timeout: 5000 }).catch(() => {}));
+        }
+    }
+
+    async function mountRemote(entry, folder) {
+        await unmountRemote(entry);
+        await mkdir(entry.localPath, { recursive: true, mode: 0o755 });
+        const args = rcloneArgs(entry, [
+            "mount", "music:" + folder, entry.localPath,
+            "--read-only",
+            "--vfs-cache-mode", "minimal",
+            "--dir-cache-time", "5m",
+            "--allow-non-empty",
+        ]);
+        const child = spawn("rclone", args, { stdio: ["ignore", "ignore", "pipe"] });
+        let stderr = "";
+        child.stderr?.on("data", chunk => { if (stderr.length < 4096) stderr += chunk.toString(); });
+        let exited = false, exitCode = null;
+        child.on("close", code => {
+            exited = true;
+            exitCode = code;
+            if (mounts.get(entry.id) === child) mounts.delete(entry.id);
+        });
+        child.on("error", () => {
+            exited = true;
+            exitCode = -1;
+            if (mounts.get(entry.id) === child) mounts.delete(entry.id);
+        });
+        mounts.set(entry.id, child);
+        for (let attempt = 0; attempt < 40; attempt++) {
+            if (exited) {
+                const detail = stderr.trim().split(/\r?\n/).pop();
+                throw new HttpError(502, detail
+                    ? `Unable to mount remote source (${detail}). Enable "Copy music to server storage" to import instead.`
+                    : `Unable to mount remote source (exit ${exitCode}). Enable "Copy music to server storage" to import instead.`);
+            }
+            const entries = await readdir(entry.localPath).catch(() => []);
+            if (entries.length > 0) return;
+            await new Promise(resolve => setTimeout(resolve, 250));
+        }
+    }
+
+    async function synchronize(id, folder, autoSync = false, session = null, copyToLocal = true) {
         let entry = await remoteFor(id);
         const related = (await listRemoteSources()).filter(item => entry.accountKey && item.accountKey === entry.accountKey && item.mainDriveVerified);
         const sameFolder = related.find(item => item.folder === folder);
@@ -523,18 +574,30 @@ export function createManagementHandler({
                 mainDriveVerified: entry.mainDriveVerified, configId: entry.configId || entry.id, localPath, status: "ready" });
         }
         id = entry.id;
-        if (jobs.get(id)?.status === "running") throw new HttpError(409, "A copy is already running");
-        const job = { status: "running", stage: "counting", total: null, copied: 0, indexed: 0, configId: entry.configId || entry.id };
+        if (jobs.get(id)?.status === "running") throw new HttpError(409, "A sync is already running");
+        const job = { status: "running", stage: "counting", total: null, copied: 0, indexed: 0, copyToLocal: Boolean(copyToLocal), configId: entry.configId || entry.id };
         jobs.set(id, job);
-        try { entry = await updateRemote(id, { folder, autoSync, removed: false, status: "running", lastAttemptAt: new Date().toISOString() }); }
+        try { entry = await updateRemote(id, { folder, autoSync: copyToLocal ? Boolean(autoSync) : false, copyToLocal: Boolean(copyToLocal), removed: false, status: "running", lastAttemptAt: new Date().toISOString() }); }
         catch (error) { jobs.delete(id); throw error; }
         void (async () => {
             let timer, progressRequest = null;
             try {
                 const size = JSON.parse(await command("rclone", rcloneArgs(entry, ["size", "music:" + folder, "--json", "--ignore-case", ...musicFilters]), { timeout: 30 * 60 * 1000 }));
                 job.total = size.count;
-                job.copied = await countLocalAudio(entry.localPath);
                 if (!job.total) throw new HttpError(400, "No audio files were found in the selected folder");
+                if (!copyToLocal) {
+                    job.stage = "mounting";
+                    await mountRemote(entry, folder);
+                    job.copied = job.total;
+                    if (session) await ensureImportedLibrary(entry, session, job);
+                    await indexCopiedMusic(entry, session, job);
+                    job.status = "complete";
+                    markLibraryChanged();
+                    await updateRemote(id, { status: "complete", progress: { total: job.total, copied: job.total, indexed: job.indexed }, lastSyncedAt: new Date().toISOString() });
+                    return;
+                }
+                await unmountRemote(entry);
+                job.copied = await countLocalAudio(entry.localPath);
                 // Register the existing empty destination first, so Navidrome watches files as they arrive.
                 if (session) await ensureImportedLibrary(entry, session, job);
                 job.stage = "copying";
@@ -773,7 +836,10 @@ export function createManagementHandler({
                         if (linked.some(source => jobs.get(source.id)?.status === "running")) throw new HttpError(409, "Let music sync finish before removing this library");
                         await createBackup();
                         await nav("/api/library/" + id, session, "DELETE");
-                        for (const source of linked) await updateRemote(source.id, { removed: true, libraryId: null, autoSync: false });
+                        for (const source of linked) {
+                            await unmountRemote(source);
+                            await updateRemote(source.id, { removed: true, libraryId: null, autoSync: false });
+                        }
                         markLibraryChanged();
                         watchLibraryScan(session);
                         json(res, 200, { removed: true });
@@ -816,7 +882,7 @@ export function createManagementHandler({
                             pass: (await command("rclone", ["obscure", "-"], { input: required(data.password, "NAS password", 512, false) + "\n" })).trim() };
                         if (data.domain) config.domain = required(data.domain, "NAS domain");
                         json(res, 200, await saveRemote(randomBytes(12).toString("hex"), { name: data.name ? required(data.name, "source name") : config.host, provider: "smb" }, config));
-                    } else if (route === "sync") json(res, 200, await synchronize(identifier(data.id), remotePath(data.folder), Boolean(data.autoSync), session));
+                    } else if (route === "sync") json(res, 200, await synchronize(identifier(data.id), remotePath(data.folder), Boolean(data.autoSync), session, data.copyToLocal === undefined ? true : Boolean(data.copyToLocal)));
                     else throw new HttpError(404, "Unknown management request");
                 }
             } else throw new HttpError(405, "Method not allowed");

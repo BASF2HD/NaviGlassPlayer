@@ -3302,8 +3302,8 @@ body.is-player-fullscreen .player-fullscreen-button,
     inset: 50% auto auto 50%;
     margin: 0;
     transform: translate(calc(-50% + var(--dialog-offset-x, 0px)), calc(-50% + var(--dialog-offset-y, 0px)));
-    width: min(720px, calc(100vw - 24px));
-    height: min(720px, calc(100dvh - 24px));
+    width: min(720px, calc(100vw - max(24px, env(safe-area-inset-left) + env(safe-area-inset-right) + 16px)));
+    height: min(720px, calc(100dvh - max(24px, env(safe-area-inset-top) + env(safe-area-inset-bottom) + 16px)));
     max-width: none;
     max-height: none;
     padding: 0;
@@ -3320,8 +3320,24 @@ body.is-player-fullscreen .player-fullscreen-button,
 .management-dialog iframe { display: block; width: 100%; border: 0; flex: 1; min-height: 0; background: transparent; }
 .audio-output-actions { display: flex; flex-direction: column; gap: 2px; }
 .audio-output-actions .browse-dropdown-item:disabled { opacity: .45; cursor: default; }
-@media(max-width: 500px) {
-    .management-dialog { width: calc(100vw - 12px); height: calc(100dvh - 12px); }
+@media (max-width: 600px), (hover: none) and (pointer: coarse) and (max-height: 540px) {
+    .management-dialog {
+        top: calc(max(12px, env(safe-area-inset-top)) + 6px);
+        left: max(8px, env(safe-area-inset-left));
+        right: max(8px, env(safe-area-inset-right));
+        bottom: calc(max(12px, env(safe-area-inset-bottom)) + 6px);
+        width: auto;
+        height: auto;
+        transform: none;
+    }
+    .management-dialog .connect-header {
+        cursor: default;
+        touch-action: manipulation;
+    }
+    .management-dialog .drawer-close-btn {
+        min-width: 40px;
+        min-height: 40px;
+    }
 }
 
 #connect-modal .connect-card { transform: translate(var(--dialog-offset-x, 0px), var(--dialog-offset-y, 0px)); }

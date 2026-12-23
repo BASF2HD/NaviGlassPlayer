@@ -75,14 +75,15 @@
         </form>
         </div>
         <form id="source-folder" hidden>
-          <div class="section-heading add-heading"><h2 data-help-icon data-help="Select the cloud or NAS folder containing your music. Import copies its music to the server and indexes it automatically.">Choose music to import</h2><button id="close-source-folder" type="button" data-help="Return to your list of music sources." class="text-button">Back</button></div>
+          <div class="section-heading add-heading"><h2 data-help-icon data-help="Select the cloud or NAS folder containing your music. By default, music streams from its original location without copying to the server.">Choose music folder</h2><button id="close-source-folder" type="button" data-help="Return to your list of music sources." class="text-button">Back</button></div>
           <label data-help="Choose which authorized cloud or NAS account to browse.">Connected source<select name="id" required></select></label>
-          <label data-help="Enter or browse to the folder whose music you want to import. An empty path selects the source root.">Music folder<input name="folder" placeholder="Music"></label>
+          <label data-help="Enter or browse to the folder whose music you want to add. An empty path selects the source root.">Music folder<input name="folder" placeholder="Music"></label>
           <div class="actions"><button type="button" id="remote-root" class="text-button" data-help="Return to the top level of the selected cloud or NAS source.">Root</button><button type="button" id="remote-up" class="text-button" data-help="Go back to the parent folder.">Up one folder</button><button type="button" id="remote-list" class="text-button" data-help="Reload the folders and music-file count at this location.">Refresh folders</button></div>
           <p class="hint" id="remote-summary" role="status"></p>
           <div id="remote-folders"></div>
-          <label class="inline" data-help="Check this folder daily and copy new or changed music to your server."><input name="autoSync" type="checkbox" checked>Refresh music daily</label>
-          <button class="primary" type="submit" data-help="Start copying and indexing this folder. Songs appear in the player during the import.">Import music to player</button>
+          <label class="inline" data-help="Copy music files to the server's local drive instead of streaming from the original cloud or NAS location."><input name="copyToLocal" type="checkbox">Copy music to server storage</label>
+          <label class="inline" id="auto-sync-label" data-help="Check this folder daily and copy new or changed music to your server." hidden><input name="autoSync" type="checkbox" checked>Refresh music daily</label>
+          <button class="primary" id="source-folder-submit" type="submit" data-help="Mount or import this folder and index its songs in the player.">Add music source</button>
         </form>
         </div>
       </section>

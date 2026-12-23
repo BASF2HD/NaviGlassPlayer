@@ -264,8 +264,8 @@ async function refresh() {
         entry.append(remove);
         if (source) {
             const sync = document.createElement("button");
-            sync.type = "button"; sync.className = "text-button"; sync.textContent = "Refresh copy";
-            sync.dataset.help = "Update this imported folder with new or changed music from its connected source.";
+            sync.type = "button"; sync.className = "text-button"; sync.textContent = source.copyToLocal ? "Refresh copy" : "Source settings";
+            sync.dataset.help = source.copyToLocal ? "Update this imported folder with new or changed music from its connected source." : "Manage this mounted cloud or NAS music source.";
             sync.onclick = () => openSourceFolder(source.id);
             entry.append(sync);
         }
@@ -346,17 +346,25 @@ function renderSyncProgress() {
         const label = document.createElement("p"); label.className = "sync-stage";
         const bar = document.createElement("progress"); bar.max = 100; bar.setAttribute("aria-label", "Music sync progress"); bar.dataset.help = "Shows how many songs have been copied or indexed out of the total.";
         const total = job.total, copied = job.copied || 0, indexed = job.indexed || 0;
+        const copying = job.copyToLocal ?? source.copyToLocal ?? true;
         const counts = document.createElement("p"); counts.className = "sync-counts";
         if (job.status === "complete") {
-            label.textContent = "Sync complete"; bar.value = 100;
-            counts.textContent = `${copied.toLocaleString()} copied · ${indexed.toLocaleString()} indexed`;
+            label.textContent = copying ? "Sync complete" : "Source ready"; bar.value = 100;
+            counts.textContent = copying
+                ? `${copied.toLocaleString()} copied · ${indexed.toLocaleString()} indexed`
+                : `${indexed.toLocaleString()} indexed from original location`;
         } else if (job.status === "failed") {
             label.textContent = job.message || source.error || "Sync interrupted";
-            counts.textContent = `${copied.toLocaleString()} copied`;
+            counts.textContent = copying ? `${copied.toLocaleString()} copied` : "";
+        } else if (job.stage === "mounting") {
+            label.textContent = "Connecting to original location…";
+            counts.textContent = total == null ? "" : `${total.toLocaleString()} songs found`;
         } else if (job.stage === "indexing") {
             label.textContent = "Indexing music";
             if (copied) bar.value = Math.min(100, indexed / copied * 100);
-            counts.textContent = `${copied.toLocaleString()} copied · ${indexed.toLocaleString()} indexed`;
+            counts.textContent = copying
+                ? `${copied.toLocaleString()} copied · ${indexed.toLocaleString()} indexed`
+                : `${indexed.toLocaleString()} / ${(total || copied).toLocaleString()} songs indexed`;
         } else {
             label.textContent = total == null ? "Counting music files…" : "Copying music";
             if (total) bar.value = Math.min(100, copied / total * 100);
@@ -520,6 +528,15 @@ action("cancel-cloud", async () => {
     $("authorize").hidden = true;
     status("Cancelling sign-in…");
 });
+function updateSourceFolderMode() {
+    const form = $("source-folder");
+    const copying = Boolean(form.elements.copyToLocal?.checked);
+    const autoSyncLabel = $("auto-sync-label");
+    if (autoSyncLabel) autoSyncLabel.hidden = !copying;
+    const submitBtn = $("source-folder-submit");
+    if (submitBtn) submitBtn.textContent = copying ? "Import music to player" : "Add music source";
+}
+$("source-folder").elements.copyToLocal?.addEventListener("change", updateSourceFolderMode);
 function openSourceFolder(id, root = false) {
     const form = $("source-folder"), select = form.elements.id;
     const source = sources.find(item => item.id === id);
@@ -528,7 +545,9 @@ function openSourceFolder(id, root = false) {
     $("add-music-panel").hidden = true;
     form.hidden = false; select.value = id;
     if (root) {
+        if (form.elements.copyToLocal) form.elements.copyToLocal.checked = Boolean(source.copyToLocal);
         form.elements.autoSync.checked = source.autoSync ?? true;
+        updateSourceFolderMode();
         void browseRemoteFolder("").catch(error => status(error.message, true));
     } else select.onchange();
     form.scrollIntoView({ block: "nearest" });
@@ -560,13 +579,16 @@ action("remote-up", () => browseRemoteFolder($("source-folder").elements.folder.
 $("source-folder").elements.id.onchange = () => {
     const form = $("source-folder"), source = sources.find(item => item.id === form.elements.id.value);
     form.elements.folder.value = source?.folder || "";
+    if (form.elements.copyToLocal) form.elements.copyToLocal.checked = Boolean(source?.copyToLocal);
     form.elements.autoSync.checked = source?.autoSync ?? true;
+    updateSourceFolderMode();
     if (!form.hidden && source) void browseRemoteFolder(form.elements.folder.value).catch(error => status(error.message, true));
 };
 submit("source-folder", async (form, data) => {
     const source = sources.find(item => item.id === data.id);
     if (!source) throw new Error("Choose a music source first");
-    const result = await api("sync", { ...data, autoSync: form.elements.autoSync.checked });
+    const copyToLocal = Boolean(form.elements.copyToLocal?.checked);
+    const result = await api("sync", { ...data, copyToLocal, autoSync: copyToLocal && form.elements.autoSync.checked });
     sources = await api("sources");
     status("");
     showSyncProgress([result.id || data.id]);
