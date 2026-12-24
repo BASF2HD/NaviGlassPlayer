@@ -367,7 +367,7 @@ export function createEqualizerSettings(engine) {
     root.setAttribute("aria-label", "Equalizer");
 
     const header = element("div", "settings-summary");
-    const title = element("span", "browse-dropdown-label", "Equalizer");
+    const title = element("span", "browse-dropdown-label", "Enable equalizer");
     const toggle = element("button", "settings-step-btn equalizer-toggle");
     toggle.type = "button";
     header.append(title, toggle);

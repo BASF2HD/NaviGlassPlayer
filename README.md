@@ -83,7 +83,7 @@ USB output regression checks cover saved-device reconnection, switching without 
 
 ## Equalizer
 
-Open **Settings → Equalizer** for a built-in 10-band graphic EQ (31 Hz – 16 kHz, ±12 dB per band, plus a −12 to +6 dB preamp). It processes the player's own audio element with the browser's Web Audio engine, so no virtual audio drivers or extra tabs are involved.
+Open **Settings → Equalizer** to open the built-in 10-band graphic EQ dialog (31 Hz – 16 kHz, ±12 dB per band, plus a −12 to +6 dB preamp). It processes the player's own audio element with the browser's Web Audio engine, so no virtual audio drivers or extra tabs are involved.
 
 - **On/Off** crossfades between processed and original audio in about 40 ms; the current song keeps playing without a reload, pop or restart.
 - **Presets:** Flat, Bass Boost, Treble Boost, Vocal, Rock, Electronic and Classical. Moving a slider shows *Custom (unsaved)*; **Save preset…** stores your own curve (saving with an existing name updates it) and **Delete preset** removes the selected custom preset. **Reset to Flat** zeroes every band.

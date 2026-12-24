@@ -2205,10 +2205,6 @@ body.is-player-fullscreen .player-fullscreen-button,
 #settings-dropdown {
     left: auto;
     right: 0;
-    width: min(356px, calc(100vw - 16px));
-    max-width: calc(100vw - 16px);
-    max-height: min(76vh, 540px);
-    max-height: min(76dvh, 540px);
 }
 
 .browse-dropdown.is-open {
@@ -3407,8 +3403,14 @@ body.is-player-fullscreen .player-fullscreen-button,
     }
 }
 
-#connect-modal .connect-card { transform: translate(var(--dialog-offset-x, 0px), var(--dialog-offset-y, 0px)); }
-#connect-modal .connect-header, .management-dialog .connect-header { cursor: grab; user-select: none; touch-action: none; }
-#connect-modal .connect-header.is-dragging, .management-dialog .connect-header.is-dragging { cursor: grabbing; }
-#connect-modal .connect-header button, .management-dialog .connect-header button { cursor: pointer; }
+.equalizer-card {
+    width: min(460px, calc(100vw - (var(--connect-modal-pad) * 2)));
+}
+.equalizer-modal-content {
+    overflow-y: auto;
+}
+#connect-modal .connect-card, #equalizer-modal .connect-card { transform: translate(var(--dialog-offset-x, 0px), var(--dialog-offset-y, 0px)); }
+#connect-modal .connect-header, #equalizer-modal .connect-header, .management-dialog .connect-header { cursor: grab; user-select: none; touch-action: none; }
+#connect-modal .connect-header.is-dragging, #equalizer-modal .connect-header.is-dragging, .management-dialog .connect-header.is-dragging { cursor: grabbing; }
+#connect-modal .connect-header button, #equalizer-modal .connect-header button, .management-dialog .connect-header button { cursor: pointer; }
 [data-settings-action="manage-server"] .browse-dropdown-label, #manage-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 100%; }

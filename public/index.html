@@ -19,7 +19,7 @@
     <link rel="icon" type="image/svg+xml" sizes="any" href="/favicon.svg?v=20261121-coverflow-play">
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 
-    <link rel="stylesheet" href="/styles.css?v=equalizer-2">
+    <link rel="stylesheet" href="/styles.css?v=equalizer-3">
 </head>
 <body>
     <div id="app">
@@ -468,6 +468,24 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.11.5/gsap.min.js"></script>
 
     <!-- App modules -->
-    <script type="module" src="/app.js?v=equalizer-2"></script>
+    <div id="equalizer-modal" class="connect-modal hidden" aria-hidden="true" role="dialog" aria-modal="true" aria-labelledby="equalizer-modal-title">
+        <div class="connect-card equalizer-card">
+            <div class="connect-header">
+                <div class="connect-title-wrap">
+                    <div id="equalizer-modal-title" class="connect-title">Equalizer</div>
+                    <div class="connect-subtitle">10-band graphic equalizer with presets and clipping protection.</div>
+                </div>
+                <button id="btn-equalizer-close" class="drawer-close-btn" type="button" aria-label="Close equalizer dialog">
+                    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+                        <path fill="currentColor"
+                              d="M18.3 5.71 12 12l6.3 6.29-1.41 1.41L10.59 13.4 4.29 19.7 2.88 18.29 9.17 12 2.88 5.71 4.29 4.29l6.3 6.3 6.29-6.3z"/>
+                    </svg>
+                </button>
+            </div>
+            <div id="equalizer-modal-content" class="connect-content equalizer-modal-content"></div>
+        </div>
+    </div>
+
+    <script type="module" src="/app.js?v=equalizer-3"></script>
 </body>
 </html>

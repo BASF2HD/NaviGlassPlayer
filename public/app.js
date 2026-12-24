@@ -32,7 +32,7 @@ import { audioStreamParams, isTimeInRanges, needsSeekRecovery, streamElapsed, st
 import { browserPlaybackProfile, createPlaybackDecisions, decisionStreamParams } from "./navidrome-playback.js?v=2";
 import { normalizeRepeatMode, nextRepeatMode, buildPlaybackOrder, playbackStep, samePlaybackQueue } from "./playback-order.js?v=1";
 import { createAudioOutputSettings } from "./audio-output.js?v=3";
-import { createEqualizer } from "./equalizer.js?v=1";
+import { createEqualizer } from "./equalizer.js?v=2";
 import { metadataText, readMusicMetadata, commonAlbumYear, albumTitleWithYear, readRadioStreamMetadata } from "./music-metadata.js?v=4";
 import { createRequestQueue } from "./request-queue.js?v=1";
 
@@ -221,6 +221,9 @@ const elements = {
     browseSettings: document.getElementById("browse-settings"),
     settingsDropdown: document.getElementById("settings-dropdown"),
     connectModal: document.getElementById("connect-modal"),
+    equalizerModal: document.getElementById("equalizer-modal"),
+    equalizerModalContent: document.getElementById("equalizer-modal-content"),
+    btnEqualizerClose: document.getElementById("btn-equalizer-close"),
     connectUrlInput: document.getElementById("connect-url-input"),
     connectUsernameInput: document.getElementById("connect-username-input"),
     connectPasswordInput: document.getElementById("connect-password-input"),
@@ -260,6 +263,7 @@ const browseButtons = [
 
 const initialSettings = loadSettings();
 const equalizer = createEqualizer(elements.audioPlayer);
+elements.equalizerModalContent?.append(equalizer.element);
 const audioOutputSettings = createAudioOutputSettings(elements.audioPlayer, {
     sinkChanged: (id) => equalizer.engine.setSink(id),
     sinkWarning: (id) => equalizer.engine.sinkWarning(id),
@@ -4825,6 +4829,10 @@ function renderSettingsDropdown() {
             <button class="browse-dropdown-item" data-settings-action="manage-server">
                 <span class="browse-dropdown-label">Music source &amp; Backup</span>
             </button>
+            <button class="browse-dropdown-item" data-settings-action="equalizer">
+                <span class="browse-dropdown-label">Equalizer</span>
+                <span class="browse-dropdown-meta">${equalizer.settings.enabled ? "On" : "Off"}</span>
+            </button>
             <button class="browse-dropdown-item" data-settings-action="refresh" ${state.connected ? "" : "disabled"}>
                 <span class="browse-dropdown-label">Refresh library</span>
                 <span class="browse-dropdown-meta">Reload albums, songs, and playlists</span>
@@ -4835,10 +4843,6 @@ function renderSettingsDropdown() {
             </button>
         </div>
     `;
-    const equalizerSection = document.createElement("div");
-    equalizerSection.className = "browse-dropdown-section";
-    equalizerSection.append(equalizer.element);
-    elements.settingsDropdown.append(equalizerSection);
     const outputSection = document.createElement("div");
     outputSection.className = "browse-dropdown-section";
     outputSection.append(audioOutputSettings);
@@ -7286,6 +7290,7 @@ function isInteractiveTouchTarget(target) {
                 "#songs-drawer-backdrop",
                 "#song-info-modal",
                 "#connect-modal",
+                "#equalizer-modal",
                 "#export-modal",
                 "#search-panel",
                 "#controls",
@@ -7435,6 +7440,18 @@ function enableDialogDragging(card) {
         if (drag) finish({ pointerId: drag.id });
         resetDialogPosition(card);
     });
+}
+
+function setEqualizerModalOpen(open) {
+    if (!elements.equalizerModal) return;
+    if (open && elements.equalizerModal.classList.contains("hidden")) {
+        resetDialogPosition(elements.equalizerModal.querySelector(".connect-card"));
+    }
+    elements.equalizerModal.classList.toggle("hidden", !open);
+    elements.equalizerModal.setAttribute("aria-hidden", String(!open));
+    if (open) {
+        requestAnimationFrame(() => elements.equalizerModal.querySelector(".equalizer-toggle")?.focus());
+    }
 }
 
 function setConnectModalOpen(open) {
@@ -10430,6 +10447,12 @@ function setupInput() {
             void checkManagedLibrary();
             return;
         }
+        if (action === "equalizer") {
+            state.activeDropdown = null;
+            renderBrowseMenus();
+            setEqualizerModalOpen(true);
+            return;
+        }
         if (action === "export") {
             state.activeDropdown = null;
             renderBrowseMenus();
@@ -10452,6 +10475,13 @@ function setupInput() {
     const manageDialog = document.getElementById("manage-dialog");
     enableDialogDragging(manageDialog);
     enableDialogDragging(elements.connectModal.querySelector(".connect-card"));
+    enableDialogDragging(elements.equalizerModal?.querySelector(".connect-card"));
+    elements.btnEqualizerClose?.addEventListener("click", () => setEqualizerModalOpen(false));
+    elements.equalizerModal?.addEventListener("click", (event) => {
+        if (event.target === elements.equalizerModal) {
+            setEqualizerModalOpen(false);
+        }
+    });
     document.getElementById("btn-manage-close").addEventListener("click", () => manageDialog.close());
     manageDialog.addEventListener("click", event => { if (event.target === manageDialog) manageDialog.close(); });
     manageDialog.addEventListener("close", () => { void checkManagedLibrary(); });
@@ -10999,6 +11029,7 @@ function setupInput() {
         const insideDrawer = Boolean(event.target.closest?.("#songs-drawer"));
         const insideSongInfo = Boolean(event.target.closest?.("#song-info-modal"));
         const insideConnectModal = Boolean(event.target.closest?.("#connect-modal"));
+        const insideEqualizerModal = Boolean(event.target.closest?.("#equalizer-modal"));
         const insideExportModal = Boolean(event.target.closest?.("#export-modal"));
         const insideInfoPanel = Boolean(event.target.closest?.("#info-panel"));
         const insideSearch = Boolean(event.target.closest?.("#search-panel, #btn-search"));
@@ -11018,6 +11049,7 @@ function setupInput() {
             state.drawerOpen &&
             !insideDrawer &&
             !insideSongInfo &&
+            !insideEqualizerModal &&
             !insideExportModal &&
             !clickedDrawerToggle &&
             !clickedActiveCover &&
@@ -11055,6 +11087,10 @@ function setupInput() {
         if (!elements.connectModal.classList.contains("hidden") && !insideConnectModal) {
             setConnectModalOpen(false);
         }
+
+        if (elements.equalizerModal && !elements.equalizerModal.classList.contains("hidden") && !insideEqualizerModal) {
+            setEqualizerModalOpen(false);
+        }
     }, true);
 
     window.addEventListener("keydown", (event) => {
@@ -11064,6 +11100,8 @@ function setupInput() {
                 setPlayerFullscreen(false);
             } else if (!elements.exportModal.classList.contains("hidden")) {
                 cancelMusicListExport({ close: true });
+            } else if (elements.equalizerModal && !elements.equalizerModal.classList.contains("hidden")) {
+                setEqualizerModalOpen(false);
             } else if (!elements.connectModal.classList.contains("hidden")) {
                 setConnectModalOpen(false);
             } else if (elements.volumePopover.classList.contains("is-open")) {
@@ -11088,6 +11126,7 @@ function setupInput() {
             return;
         }
         if (!elements.connectModal.classList.contains("hidden")
+            || (elements.equalizerModal && !elements.equalizerModal.classList.contains("hidden"))
             || !elements.exportModal.classList.contains("hidden") || state.infoTrackIndex != null) return;
 
         if (state.drawerOpen) {
