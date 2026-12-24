@@ -474,5 +474,11 @@ export function createEqualizer(audio, options = {}) {
     const settings = new EqualizerSettings(storage);
     const engine = new EqualizerEngine(audio, settings, options);
     const element = createEqualizerSettings(engine);
-    return { settings, engine, element };
+    function toggle() {
+        settings.setEnabled(!settings.enabled);
+        if (settings.enabled && !engine.attached) engine.maybeAttach();
+        settings.save();
+        engine.apply();
+    }
+    return { settings, engine, element, toggle };
 }

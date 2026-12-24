@@ -2533,6 +2533,9 @@ body.is-player-fullscreen .player-fullscreen-button,
 .equalizer-slider:focus-visible, .equalizer-preamp-slider:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.5); outline-offset: 2px; border-radius: 4px; }
 .equalizer-actions { gap: 6px; flex-wrap: nowrap; }
 .equalizer-actions .settings-step-btn { flex: 1 1 auto; text-align: center; padding-left: 8px; padding-right: 8px; }
+.settings-action-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.settings-action-row .browse-dropdown-item { flex: 1 1 auto; min-width: 0; width: auto; }
+.equalizer-quick-toggle { flex: 0 0 auto; min-width: 44px; min-height: 28px; cursor: pointer; }
 
 .settings-summary {
     display: flex;

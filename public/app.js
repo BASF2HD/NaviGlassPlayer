@@ -32,7 +32,7 @@ import { audioStreamParams, isTimeInRanges, needsSeekRecovery, streamElapsed, st
 import { browserPlaybackProfile, createPlaybackDecisions, decisionStreamParams } from "./navidrome-playback.js?v=2";
 import { normalizeRepeatMode, nextRepeatMode, buildPlaybackOrder, playbackStep, samePlaybackQueue } from "./playback-order.js?v=1";
 import { createAudioOutputSettings } from "./audio-output.js?v=3";
-import { createEqualizer } from "./equalizer.js?v=3";
+import { createEqualizer } from "./equalizer.js?v=4";
 import { metadataText, readMusicMetadata, commonAlbumYear, albumTitleWithYear, readRadioStreamMetadata } from "./music-metadata.js?v=4";
 import { createRequestQueue } from "./request-queue.js?v=1";
 
@@ -262,7 +262,17 @@ const browseButtons = [
 ];
 
 const initialSettings = loadSettings();
-const equalizer = createEqualizer(elements.audioPlayer);
+function syncEqualizerMenuToggle() {
+    const button = elements.settingsDropdown?.querySelector('button[data-settings-action="equalizer-toggle"]');
+    if (!button) return;
+    const on = equalizer.settings.enabled;
+    button.textContent = on ? "On" : "Off";
+    button.classList.toggle("is-active", on);
+    button.setAttribute("aria-pressed", String(on));
+    button.disabled = !equalizer.engine.supported;
+}
+
+const equalizer = createEqualizer(elements.audioPlayer, { changed: () => syncEqualizerMenuToggle() });
 elements.equalizerModalContent?.append(equalizer.element);
 const audioOutputSettings = createAudioOutputSettings(elements.audioPlayer, {
     sinkChanged: (id) => equalizer.engine.setSink(id),
@@ -4829,10 +4839,12 @@ function renderSettingsDropdown() {
             <button class="browse-dropdown-item" data-settings-action="manage-server">
                 <span class="browse-dropdown-label">Music source &amp; Backup</span>
             </button>
-            <button class="browse-dropdown-item" data-settings-action="equalizer">
-                <span class="browse-dropdown-label">Equalizer</span>
-                <span class="browse-dropdown-meta">${equalizer.settings.enabled ? "On" : "Off"}</span>
-            </button>
+            <div class="settings-action-row">
+                <button class="browse-dropdown-item" data-settings-action="equalizer">
+                    <span class="browse-dropdown-label">Equalizer</span>
+                </button>
+                <button class="settings-step-btn equalizer-quick-toggle ${equalizer.settings.enabled ? "is-active" : ""}" data-settings-action="equalizer-toggle" type="button" aria-label="Toggle equalizer" aria-pressed="${equalizer.settings.enabled}" ${equalizer.engine.supported ? "" : "disabled"}>${equalizer.settings.enabled ? "On" : "Off"}</button>
+            </div>
             <button class="browse-dropdown-item" data-settings-action="refresh" ${state.connected ? "" : "disabled"}>
                 <span class="browse-dropdown-label">Refresh library</span>
                 <span class="browse-dropdown-meta">Reload albums, songs, and playlists</span>
@@ -10445,6 +10457,10 @@ function setupInput() {
             resetDialogPosition(dialog);
             dialog.showModal();
             void checkManagedLibrary();
+            return;
+        }
+        if (action === "equalizer-toggle") {
+            equalizer.toggle();
             return;
         }
         if (action === "equalizer") {
