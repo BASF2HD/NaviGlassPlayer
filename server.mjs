@@ -1003,6 +1003,38 @@ export const server = createServer(async (req, res) => {
     return;
   }
 
+  if (requestUrl.pathname === "/api/radio/saved-stream") {
+    // Same-origin relay for the signed-in user's saved Navidrome stations (needed when the
+    // equalizer processes audio, since Web Audio cannot read cross-origin streams). Only URLs
+    // listed by that user's own Navidrome account can be opened, so this is not an open proxy.
+    const stationId = String(requestUrl.searchParams.get("stationId") || "");
+    if (!stationId) {
+      writeJson(res, 400, { error: "Missing radio station" });
+      return;
+    }
+    try {
+      const listUrl = new URL(requestUrl);
+      listUrl.searchParams.delete("stationId");
+      listUrl.searchParams.set("f", "json");
+      const payload = await fetchNavidromeJsonFromClientRequest(listUrl, "/rest/getInternetRadioStations.view");
+      const listed = payload["subsonic-response"]?.internetRadioStations?.internetRadioStation;
+      const station = (Array.isArray(listed) ? listed : listed ? [listed] : [])
+        .find((entry) => String(entry?.id || "") === stationId);
+      const streamUrl = String(station?.streamUrl || "").trim();
+      if (!/^https?:\/\//i.test(streamUrl)) {
+        writeJson(res, 404, { error: "Radio station not found" });
+        return;
+      }
+      const token = randomBytes(18).toString("base64url");
+      communityRadioStreams.set(token, { streamUrl, favicon: "", expiresAt: Date.now() + communityRadioStreamTtlMs });
+      res.on("close", () => communityRadioStreams.delete(token));
+      proxyCommunityRadioStream(req, res, token);
+    } catch (error) {
+      if (!res.headersSent) writeJson(res, 502, { error: "Unable to open radio stream", details: error.message });
+    }
+    return;
+  }
+
   if (requestUrl.pathname === "/api/radio/now-playing") {
     const stream = communityRadioStreams.get(String(requestUrl.searchParams.get("token") || ""));
     if (!stream || stream.expiresAt < Date.now()) {

@@ -81,6 +81,17 @@ Output switching requires HTTPS or localhost and a compatible browser. **Choose 
 
 USB output regression checks cover saved-device reconnection, switching without resetting playback, permission failure, explicit-only discovery, capture cleanup, racing selections and unsupported-browser fallback. The real Settings UI and refresh/default controls were reviewed locally. Physical USB DAC routing still requires testing with the user's hardware.
 
+## Equalizer
+
+Open **Settings → Equalizer** for a built-in 10-band graphic EQ (31 Hz – 16 kHz, ±12 dB per band, plus a −12 to +6 dB preamp). It processes the player's own audio element with the browser's Web Audio engine, so no virtual audio drivers or extra tabs are involved.
+
+- **On/Off** crossfades between processed and original audio in about 40 ms; the current song keeps playing without a reload, pop or restart.
+- **Presets:** Flat, Bass Boost, Treble Boost, Vocal, Rock, Electronic and Classical. Moving a slider shows *Custom (unsaved)*; **Save preset…** stores your own curve (saving with an existing name updates it) and **Delete preset** removes the selected custom preset. **Reset to Flat** zeroes every band.
+- **Clipping protection:** boosts automatically lower the preamp by the loudest point of the combined curve, and a transparent soft limiter above −1 dBFS catches any remaining peaks.
+- Settings and custom presets are saved in this browser.
+- The EQ is inactive until first switched on, so playback is unchanged for anyone who never uses it. While it is in use, saved Navidrome radio stations play through the player's server (`/api/radio/saved-stream`, limited to stations listed by the signed-in account) because browsers block Web Audio processing of other sites' streams. If the EQ is switched on during an external stream, it starts with the next song or station.
+- With a USB DAC selected, processed audio follows that output in Chromium-based browsers. Browsers that cannot route Web Audio to a chosen output keep the EQ bypassed and explain why.
+
 ## Export Music Lists
 
 Open **Settings → Export music lists** to create a UTF-8 CSV for filtering and curating saved music.

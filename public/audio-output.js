@@ -2,8 +2,9 @@ const OUTPUT_KEY = "naviglass-audio-output";
 
 /** Routes the existing media element; never replaces its source or playback queue. */
 export class AudioOutputSelection {
-    constructor(audio, { mediaDevices, storage, secure = true, changed = () => {} } = {}) {
+    constructor(audio, { mediaDevices, storage, secure = true, changed = () => {}, sinkChanged = () => {} } = {}) {
         this.audio = audio;
+        this.sinkChanged = sinkChanged;
         this.media = mediaDevices;
         this.storage = storage;
         this.changed = changed;
@@ -48,6 +49,8 @@ export class AudioOutputSelection {
         const operation = this.route.catch(() => {}).then(async () => {
             if (revision !== this.revision) return;
             await this.audio.setSinkId(id);
+            // Keeps Web Audio processing (equalizer) on the same device; never blocks the element switch.
+            try { await this.sinkChanged(id); } catch { /* Element output already switched. */ }
             if (revision !== this.revision) return;
             if (remember) {
                 this.preferred = id ? { id, label: label || this.devices.find(d => d.id === id)?.label || "Selected output" } : null;
@@ -102,7 +105,7 @@ export class AudioOutputSelection {
     destroy() { this.media?.removeEventListener?.("devicechange", this.deviceChanged); }
 }
 
-export function createAudioOutputSettings(audio) {
+export function createAudioOutputSettings(audio, { sinkChanged, sinkWarning } = {}) {
     const root = document.createElement("div"); root.className = "audio-output-settings";
     const label = document.createElement("label"); label.textContent = "Audio output / USB DAC";
     const select = document.createElement("select"); select.id = "audio-output-select"; label.htmlFor = select.id;
@@ -114,7 +117,7 @@ export function createAudioOutputSettings(audio) {
     buttons.append(choose, refresh); root.append(label, select, buttons, hint, status);
     let storage; try { storage = window.localStorage; } catch {}
     const controller = new AudioOutputSelection(audio, { mediaDevices: navigator.mediaDevices, storage,
-        secure: window.isSecureContext, changed(data) {
+        secure: window.isSecureContext, sinkChanged, changed(data) {
             select.replaceChildren(new Option("System default", ""));
             for (const d of data.devices) select.add(new Option(d.label, d.id));
             select.value = data.selected;
@@ -124,7 +127,7 @@ export function createAudioOutputSettings(audio) {
             refresh.disabled = !data.supported || data.busy;
             hint.textContent = data.supported && !navigator.mediaDevices?.selectAudioOutput
                 ? "Device discovery may ask for microphone permission to list outputs. No audio is recorded or sent." : "Choose a DAC connected to this device.";
-            status.textContent = data.message;
+            status.textContent = [data.message, sinkWarning?.(data.selected)].filter(Boolean).join(" ");
         } });
     select.onchange = () => controller.apply(select.value).catch(() => {});
     choose.onclick = () => controller.discover(); refresh.onclick = () => controller.refresh();

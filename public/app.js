@@ -31,7 +31,8 @@ import {
 import { audioStreamParams, isTimeInRanges, needsSeekRecovery, streamElapsed, streamDuration, needsServerOffsetSeek } from "./audio-seek.js?v=3";
 import { browserPlaybackProfile, createPlaybackDecisions, decisionStreamParams } from "./navidrome-playback.js?v=2";
 import { normalizeRepeatMode, nextRepeatMode, buildPlaybackOrder, playbackStep, samePlaybackQueue } from "./playback-order.js?v=1";
-import { createAudioOutputSettings } from "./audio-output.js?v=2";
+import { createAudioOutputSettings } from "./audio-output.js?v=3";
+import { createEqualizer } from "./equalizer.js?v=1";
 import { metadataText, readMusicMetadata, commonAlbumYear, albumTitleWithYear, readRadioStreamMetadata } from "./music-metadata.js?v=4";
 import { createRequestQueue } from "./request-queue.js?v=1";
 
@@ -258,7 +259,11 @@ const browseButtons = [
 ];
 
 const initialSettings = loadSettings();
-const audioOutputSettings = createAudioOutputSettings(elements.audioPlayer);
+const equalizer = createEqualizer(elements.audioPlayer);
+const audioOutputSettings = createAudioOutputSettings(elements.audioPlayer, {
+    sinkChanged: (id) => equalizer.engine.setSink(id),
+    sinkWarning: (id) => equalizer.engine.sinkWarning(id),
+});
 
 const DEFAULT_CAPTION_FONT_SIZES = Object.freeze({ title: 50, artist: 31, album: 31 });
 
@@ -1424,13 +1429,27 @@ function coverArtUrl(entry, size = 700) {
     return buildProxyUrl("/rest/getCoverArt.view", { id, size }, { expectsJson: false });
 }
 
+function isSameOriginUrl(value) {
+    try {
+        return new URL(value, window.location.href).origin === window.location.origin;
+    } catch {
+        return false;
+    }
+}
+
 function streamUrl(track) {
     return buildProxyUrl("/rest/stream.view", serverStreamParams(track), { expectsJson: false });
 }
 
 function playbackUrl(track) {
     if (track?.previewUrl || track?.streamUrl) {
-        return track.previewUrl || track.streamUrl;
+        const direct = track.previewUrl || track.streamUrl;
+        // Web Audio cannot hear cross-origin streams; while the equalizer is in use, saved stations go through the server.
+        if (track.kind === "radio" && !track.previewUrl && track.id && equalizer.engine.needsSameOriginSources
+            && !isSameOriginUrl(direct)) {
+            return buildServerApiUrl("/api/radio/saved-stream", { stationId: track.id });
+        }
+        return direct;
     }
     if (hasPlaybackDecision(track)) {
         return buildProxyUrl("/rest/getTranscodeStream", decisionStreamParams(track.id, playbackDecision, playbackStreamOffset), { expectsJson: false });
@@ -4816,6 +4835,10 @@ function renderSettingsDropdown() {
             </button>
         </div>
     `;
+    const equalizerSection = document.createElement("div");
+    equalizerSection.className = "browse-dropdown-section";
+    equalizerSection.append(equalizer.element);
+    elements.settingsDropdown.append(equalizerSection);
     const outputSection = document.createElement("div");
     outputSection.className = "browse-dropdown-section";
     outputSection.append(audioOutputSettings);
@@ -4928,7 +4951,10 @@ function positionActiveDropdown() {
 
     // Prefer anchoring to right edge for settings (rightmost button)
     if (key === "settings") {
-        const right = Math.max(sidePad, viewportW - rect.right);
+        let right = Math.max(sidePad, viewportW - rect.right);
+        if (viewportW - right - dropdownWidth < sidePad) {
+            right = Math.max(sidePad, viewportW - dropdownWidth - sidePad);
+        }
         dropdownEl.style.right = `${right}px`;
         dropdownEl.style.left = "auto";
     } else {
