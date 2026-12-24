@@ -32,7 +32,7 @@ import { audioStreamParams, isTimeInRanges, needsSeekRecovery, streamElapsed, st
 import { browserPlaybackProfile, createPlaybackDecisions, decisionStreamParams } from "./navidrome-playback.js?v=2";
 import { normalizeRepeatMode, nextRepeatMode, buildPlaybackOrder, playbackStep, samePlaybackQueue } from "./playback-order.js?v=1";
 import { createAudioOutputSettings } from "./audio-output.js?v=3";
-import { createEqualizer } from "./equalizer.js?v=2";
+import { createEqualizer } from "./equalizer.js?v=3";
 import { metadataText, readMusicMetadata, commonAlbumYear, albumTitleWithYear, readRadioStreamMetadata } from "./music-metadata.js?v=4";
 import { createRequestQueue } from "./request-queue.js?v=1";
 

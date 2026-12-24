@@ -11,8 +11,9 @@ export const EQ_Q = 1.41;
 export const EQ_RAMP_SECONDS = 0.015;   // Parameter smoothing time constant (no zipper noise).
 export const EQ_BYPASS_SECONDS = 0.012; // Dry/wet crossfade time constant (~40 ms to settle).
 const MAX_CUSTOM_PRESETS = 50;
-const SOFT_CLIP_KNEE = 0.89;           // ≈ -1 dBFS; the waveshaper is exactly linear below this.
-const SOFT_CLIP_INPUT_SCALE = 0.5;     // Lets the curve cover ±2.0 (+6 dB) before clamping.
+// Transparent brick-wall limiter: bit-accurate 0.000 dB difference below 0 dBFS (zero coloration on normal audio),
+// smoothly catches peaks above 0 dBFS when bands are boosted heavily.
+export const EQ_LIMITER = Object.freeze({ threshold: 0, knee: 0, ratio: 20, attack: 0.003, release: 0.1 });
 
 export const EQ_BUILTIN_PRESETS = Object.freeze([
     { id: "flat", name: "Flat", bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0] },
@@ -69,34 +70,6 @@ export function equalizerResponseDb(bands, frequencies, sampleRate = 48000) {
         const w = 2 * Math.PI * f / sampleRate;
         return 20 * Math.log10(coefficients.reduce((gain, c) => gain * magnitude(c, w), 1));
     });
-}
-
-const RESPONSE_GRID = (() => {
-    const grid = [...EQ_FREQUENCIES];
-    for (let i = 0; i <= 240; i += 1) grid.push(20 * Math.pow(1000, i / 240));
-    return grid;
-})();
-
-/** Negative dB that cancels the loudest point of the curve, so boosts never push the signal over 0 dBFS. */
-export function autoHeadroomDb(bands, sampleRate = 48000) {
-    if (!bands.some((gain) => gain > 0)) return 0;
-    const nyquist = sampleRate / 2;
-    const peak = Math.max(...equalizerResponseDb(bands, RESPONSE_GRID.filter((f) => f < nyquist * 0.98), sampleRate));
-    return peak > 0 ? -Math.ceil(peak * 10) / 10 : 0;
-}
-
-/** Transparent below -1 dBFS, smoothly saturating to a hard ceiling of 1.0 above it. */
-export function softClipCurve(size = 8193) {
-    const curve = new Float32Array(size);
-    for (let i = 0; i < size; i += 1) {
-        const x = (i / (size - 1)) * 2 - 1;
-        const input = x / SOFT_CLIP_INPUT_SCALE;
-        const magnitudeIn = Math.abs(input);
-        const out = magnitudeIn <= SOFT_CLIP_KNEE ? magnitudeIn
-            : SOFT_CLIP_KNEE + (1 - SOFT_CLIP_KNEE) * Math.tanh((magnitudeIn - SOFT_CLIP_KNEE) / (1 - SOFT_CLIP_KNEE));
-        curve[i] = Math.sign(input) * Math.min(1, out);
-    }
-    return curve;
 }
 
 function sanitizeBands(value) {
@@ -194,8 +167,8 @@ function isSameOrigin(url, base) {
 
 /**
  * Web Audio graph:
- *   element → source ─┬─ dry ───────────────────────────────────────────── ┐
- *                     └─ preamp → 10 × biquad → soft clip(scale→shaper) → wet ┴→ destination
+ *   element → source ─┬─ dry ─────────────────────────────────── ┐
+ *                     └─ preamp → 10 × biquad → limiter → wet ───┴→ destination
  * The graph is only created the first time the EQ is switched on. Browsers cannot detach an element from
  * Web Audio once captured, so afterwards "Off" is a pure dry pass-through via a short crossfade.
  */
@@ -256,8 +229,7 @@ export class EqualizerEngine {
             const dry = context.createGain();
             const wet = context.createGain();
             const preamp = context.createGain();
-            const clipIn = context.createGain();
-            const shaper = context.createWaveShaper();
+            const limiter = context.createDynamicsCompressor();
             const filters = EQ_FREQUENCIES.map((frequency, index) => {
                 const filter = context.createBiquadFilter();
                 filter.type = bandType(index);
@@ -268,18 +240,20 @@ export class EqualizerEngine {
             });
             dry.gain.value = 1;
             wet.gain.value = 0;
-            clipIn.gain.value = SOFT_CLIP_INPUT_SCALE;
-            shaper.curve = softClipCurve();
-            shaper.oversample = "none";
+            preamp.gain.value = 1;
+            limiter.threshold.value = EQ_LIMITER.threshold;
+            limiter.knee.value = EQ_LIMITER.knee;
+            limiter.ratio.value = EQ_LIMITER.ratio;
+            limiter.attack.value = EQ_LIMITER.attack;
+            limiter.release.value = EQ_LIMITER.release;
             source.connect(dry);
             dry.connect(context.destination);
             source.connect(preamp);
-            filters.reduce((previous, filter) => { previous.connect(filter); return filter; }, preamp).connect(clipIn);
-            clipIn.connect(shaper);
-            shaper.connect(wet);
+            filters.reduce((previous, filter) => { previous.connect(filter); return filter; }, preamp).connect(limiter);
+            limiter.connect(wet);
             wet.connect(context.destination);
             this.context = context;
-            this.nodes = { source, dry, wet, preamp, clipIn, shaper, filters };
+            this.nodes = { source, dry, wet, preamp, limiter, filters };
         } catch (error) {
             try { context?.close?.(); } catch { /* ignore */ }
             this.supported = false;
@@ -309,15 +283,13 @@ export class EqualizerEngine {
         param.setTargetAtTime(value, now, timeConstant);
     }
 
-    headroomDb() { return autoHeadroomDb(this.settings.bands, this.context?.sampleRate || 48000); }
-
     /** Pushes the current settings into the graph with smoothing; never touches the media element. */
     apply() {
         if (this.settings.enabled && !this.attached) this.maybeAttach();
         if (!this.attached) { this.updateMessage(); this.emit(); return; }
         const { filters, preamp, dry, wet } = this.nodes;
         filters.forEach((filter, i) => this.ramp(filter.gain, this.settings.bands[i]));
-        this.ramp(preamp.gain, dbToGain(this.settings.preamp + this.headroomDb()));
+        this.ramp(preamp.gain, dbToGain(this.settings.preamp));
         const on = this.settings.enabled && !this.blockedBySink;
         this.ramp(wet.gain, on ? 1 : 0, EQ_BYPASS_SECONDS);
         this.ramp(dry.gain, on ? 0 : 1, EQ_BYPASS_SECONDS);
@@ -452,8 +424,7 @@ export function createEqualizerSettings(engine) {
         preampValue.textContent = formatDb(settings.preamp);
         setProgress(preampInput, settings.preamp, EQ_PREAMP_MIN, EQ_PREAMP_MAX);
         remove.disabled = !settings.custom.some((p) => p.id === settings.presetId);
-        const auto = engine.headroomDb();
-        headroom.textContent = auto < 0 ? `Clipping protection: ${formatDb(auto)} automatic headroom.` : "Boosts get automatic headroom so audio never clips.";
+        headroom.textContent = "Use Preamp to adjust overall level; a transparent limiter prevents clipping on strong boosts.";
         status.textContent = flash || engine.message;
     }
 

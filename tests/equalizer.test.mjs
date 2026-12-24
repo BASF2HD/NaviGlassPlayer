@@ -1,8 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-    EQ_BUILTIN_PRESETS, EQ_FREQUENCIES, EQ_STORAGE_KEY, EqualizerEngine, EqualizerSettings,
-    autoHeadroomDb, equalizerResponseDb, softClipCurve,
+    EQ_BUILTIN_PRESETS, EQ_FREQUENCIES, EQ_LIMITER, EQ_STORAGE_KEY, EqualizerEngine, EqualizerSettings,
+    equalizerResponseDb,
 } from "../public/equalizer.js";
 
 function memoryStorage(initial) {
@@ -30,7 +30,12 @@ function fakeContextClass({ sink = true } = {}) {
         createMediaElementSource(el) { this.element = el; this.source = new FakeNode("source"); return this.source; }
         createGain() { const n = new FakeNode("gain"); n.gain = new FakeParam(1); return n; }
         createBiquadFilter() { const n = new FakeNode("biquad"); n.gain = new FakeParam(0); n.frequency = new FakeParam(350); n.Q = new FakeParam(1); return n; }
-        createWaveShaper() { return new FakeNode("shaper"); }
+        createDynamicsCompressor() {
+            const n = new FakeNode("compressor");
+            n.threshold = new FakeParam(-24); n.knee = new FakeParam(30); n.ratio = new FakeParam(12);
+            n.attack = new FakeParam(0.003); n.release = new FakeParam(0.25);
+            return n;
+        }
         resume() { this.resumes += 1; this.state = "running"; return Promise.resolve(); }
         addEventListener() {}
     }
@@ -93,34 +98,12 @@ test("custom presets save, overwrite by name, persist and delete", () => {
     assert.equal(reloaded.deletePreset("flat"), false, "built-ins cannot be deleted");
 });
 
-test("auto headroom cancels the combined peak so boosted curves never exceed 0 dB", () => {
-    assert.equal(autoHeadroomDb(EQ_FREQUENCIES.map(() => 0)), 0);
-    assert.equal(autoHeadroomDb(EQ_FREQUENCIES.map(() => -6)), 0);
-    for (const bands of [EQ_FREQUENCIES.map(() => 12), [12, 0, 12, 0, 12, 0, 12, 0, 12, 0], ...EQ_BUILTIN_PRESETS.map((p) => p.bands)]) {
-        const headroom = autoHeadroomDb(bands);
-        const grid = Array.from({ length: 400 }, (_, i) => 20 * Math.pow(1000, i / 399));
-        const peak = Math.max(...equalizerResponseDb(bands, grid));
-        assert.ok(peak + headroom <= 0.05, `peak ${peak} + headroom ${headroom}`);
-    }
-    // Overlapping +12 dB bands stack above +12 dB; headroom must account for that.
-    assert.ok(autoHeadroomDb(EQ_FREQUENCIES.map(() => 12)) < -12);
-});
-
 test("filter maths matches expected gains at band centres", () => {
     const bands = [0, 0, 0, 0, 0, 6, 0, 0, 0, 0];
     const [at1k] = equalizerResponseDb(bands, [1000]);
     assert.ok(Math.abs(at1k - 6) < 0.6, `1 kHz ≈ +6 dB, got ${at1k}`);
     const [at62] = equalizerResponseDb(bands, [62]);
     assert.ok(Math.abs(at62) < 0.1);
-});
-
-test("soft clip curve is transparent below -1 dBFS and never exceeds 1.0", () => {
-    const curve = softClipCurve(8193);
-    const valueAt = (input) => curve[Math.round(((input * 0.5) + 1) / 2 * 8192)];
-    assert.ok(Math.abs(valueAt(0.5) - 0.5) < 1e-6);
-    assert.ok(Math.abs(valueAt(-0.8) + 0.8) < 1e-3, "grid step tolerance");
-    assert.ok(Math.max(...curve) <= 1 && Math.min(...curve) >= -1);
-    assert.ok(valueAt(1.5) > valueAt(1.0) && valueAt(1.0) > valueAt(0.9), "monotonic above the knee");
 });
 
 test("no Web Audio graph exists until the EQ is switched on", () => {
@@ -143,20 +126,25 @@ test("switching on builds the chain, crossfades with ramps and never touches pla
     engine.apply();
     assert.equal(created.length, 1);
     const ctx = created[0];
-    const { source, dry, wet, preamp, filters, shaper, clipIn } = engine.nodes;
+    const { source, dry, wet, preamp, filters, limiter } = engine.nodes;
     assert.equal(ctx.element, audio);
     assert.deepEqual(source.outputs, [dry, preamp]);
     assert.deepEqual(dry.outputs, [ctx.destination]);
     assert.equal(filters.length, 10);
     assert.deepEqual(filters.map((f) => f.type), ["lowshelf", ...Array(8).fill("peaking"), "highshelf"]);
     assert.deepEqual(filters.map((f) => f.frequency.value), EQ_FREQUENCIES);
-    assert.equal(filters[9].outputs[0], clipIn);
-    assert.equal(clipIn.outputs[0], shaper);
-    assert.deepEqual(shaper.outputs, [wet]);
+    assert.equal(filters[9].outputs[0], limiter);
+    assert.deepEqual(limiter.outputs, [wet]);
+    assert.equal(limiter.threshold.value, EQ_LIMITER.threshold);
+    assert.equal(limiter.knee.value, 0);
+    assert.equal(limiter.ratio.value, EQ_LIMITER.ratio);
     assert.deepEqual(wet.outputs, [ctx.destination]);
     assert.equal(wet.gain.value, 1);
     assert.equal(dry.gain.value, 0);
-    assert.ok(preamp.gain.value < 1, "auto headroom attenuates boosted curves");
+    assert.equal(preamp.gain.value, 1, "0 dB preamp keeps original volume without forced attenuation");
+    settings.setPreamp(-6); engine.apply();
+    assert.ok(Math.abs(preamp.gain.value - Math.pow(10, -6 / 20)) < 1e-6, "manual preamp applies directly");
+    settings.setPreamp(0); engine.apply();
     assert.deepEqual(filters.map((f) => f.gain.value), EQ_BUILTIN_PRESETS[1].bands);
     for (const param of [wet.gain, dry.gain, filters[0].gain]) {
         assert.deepEqual(param.calls.slice(-3).map((c) => c[0]), ["cancel", "set", "target"], "smoothed, not jumped");

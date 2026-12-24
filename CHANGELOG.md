@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Add a built-in 10-band graphic equalizer under Settings with an On/Off switch, Reset to Flat, seven built-in presets, and saved custom presets.
-- Apply EQ changes in real time with smoothed parameters, a click-free bypass crossfade, automatic headroom and a soft limiter to prevent clipping.
+- Apply EQ changes in real time with smoothed parameters, a click-free bypass crossfade, a manual preamp slider, and a transparent brick-wall limiter to prevent clipping without dropping volume.
 - Keep the selected USB DAC when the equalizer is active, and relay saved radio stations through the player server while it is in use.
 
 ## 0.1.13

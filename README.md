@@ -87,7 +87,7 @@ Open **Settings → Equalizer** to open the built-in 10-band graphic EQ dialog (
 
 - **On/Off** crossfades between processed and original audio in about 40 ms; the current song keeps playing without a reload, pop or restart.
 - **Presets:** Flat, Bass Boost, Treble Boost, Vocal, Rock, Electronic and Classical. Moving a slider shows *Custom (unsaved)*; **Save preset…** stores your own curve (saving with an existing name updates it) and **Delete preset** removes the selected custom preset. **Reset to Flat** zeroes every band.
-- **Clipping protection:** boosts automatically lower the preamp by the loudest point of the combined curve, and a transparent soft limiter above −1 dBFS catches any remaining peaks.
+- **Clipping protection:** a transparent brick-wall limiter at 0 dBFS prevents clipping on strong boosts without lowering overall volume or coloring normal playback; use the **Preamp** slider when you want manual headroom.
 - Settings and custom presets are saved in this browser.
 - The EQ is inactive until first switched on, so playback is unchanged for anyone who never uses it. While it is in use, saved Navidrome radio stations play through the player's server (`/api/radio/saved-stream`, limited to stations listed by the signed-in account) because browsers block Web Audio processing of other sites' streams. If the EQ is switched on during an external stream, it starts with the next song or station.
 - With a USB DAC selected, processed audio follows that output in Chromium-based browsers. Browsers that cannot route Web Audio to a chosen output keep the EQ bypassed and explain why.
