@@ -4485,17 +4485,47 @@ function finalizeBrowseDropdown(dropdown, title, countText = "") {
     dropdown.appendChild(scrollContent);
 }
 
+const MENU_ICONS = Object.freeze({
+    albums: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 8v8M12 8v8M16 8l1 8"/></svg>`,
+    songs: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`,
+    heart: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/></svg>`,
+    groupAlbum: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>`,
+    sortDesc: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="M11 4h10"/><path d="M11 8h7"/><path d="M11 12h4"/></svg>`,
+    sortAsc: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/><path d="M11 12h4"/><path d="M11 16h7"/><path d="M11 20h10"/></svg>`,
+    sortAlpha: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m3 16 4 4 4-4"/><path d="M7 20V4"/><path d="M15 10V6.5a2.5 2.5 0 0 1 5 0V10"/><path d="M15 8h5"/><path d="M15 14h5l-5 6h5"/></svg>`,
+    artists: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
+    artistSingle: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></svg>`,
+    playlist: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15V6"/><path d="M18.5 18a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z"/><path d="M12 12H3"/><path d="M16 6H3"/><path d="M12 18H3"/></svg>`,
+    radio: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></svg>`,
+    savedStations: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><path d="M17 21v-8H7v8"/><path d="M7 3v5h8"/></svg>`,
+    search: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m16.5 16.5 4 4"/></svg>`,
+    calendar: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>`,
+    tag: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1" fill="currentColor"/></svg>`,
+    server: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="6" rx="1.5"/><rect x="3" y="14" width="18" height="6" rx="1.5"/><path d="M7 7h.01M7 17h.01"/></svg>`,
+    folder: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H10l2 2h6.5A2.5 2.5 0 0 1 21 9.5v7A2.5 2.5 0 0 1 18.5 19h-13A2.5 2.5 0 0 1 3 16.5z"/></svg>`,
+    equalizer: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/></svg>`,
+    refresh: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg>`,
+    download: `<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/></svg>`
+});
+
+function renderMenuIcon(name) {
+    const svg = MENU_ICONS[name];
+    return svg ? `<span class="browse-menu-icon">${svg}</span>` : "";
+}
+
 function renderTrackDisplayModeOptions(mode, actionName) {
     return `
         <button class="browse-dropdown-item browse-dropdown-display-mode ${mode === TRACK_DISPLAY_MODE.ALBUM ? "is-selected" : ""}" data-display-action="${actionName}" data-display-mode="${TRACK_DISPLAY_MODE.ALBUM}">
-            <span class="browse-dropdown-label-row">
+            <span class="browse-menu-row">
+                ${renderMenuIcon("groupAlbum")}
                 <span class="browse-dropdown-label">Group by album</span>
                 ${renderDropdownCheck(mode === TRACK_DISPLAY_MODE.ALBUM)}
             </span>
             <span class="browse-dropdown-meta">One cover per album</span>
         </button>
         <button class="browse-dropdown-item browse-dropdown-display-mode ${mode === TRACK_DISPLAY_MODE.SONG ? "is-selected" : ""}" data-display-action="${actionName}" data-display-mode="${TRACK_DISPLAY_MODE.SONG}">
-            <span class="browse-dropdown-label-row">
+            <span class="browse-menu-row">
+                ${renderMenuIcon("songs")}
                 <span class="browse-dropdown-label">All Songs</span>
                 ${renderDropdownCheck(mode === TRACK_DISPLAY_MODE.SONG)}
             </span>
@@ -4508,21 +4538,24 @@ function renderSortOptions(sort, actionName) {
     const activeSort = normalizeBrowseSort(sort);
     return `
         <button class="browse-dropdown-item browse-dropdown-display-mode ${activeSort === "year-desc" ? "is-selected" : ""}" data-sort-action="${actionName}" data-sort-mode="year-desc">
-            <span class="browse-dropdown-label-row">
+            <span class="browse-menu-row">
+                ${renderMenuIcon("sortDesc")}
                 <span class="browse-dropdown-label">Year: High to Low</span>
                 ${renderDropdownCheck(activeSort === "year-desc")}
             </span>
             <span class="browse-dropdown-meta">Newest first</span>
         </button>
         <button class="browse-dropdown-item browse-dropdown-display-mode ${activeSort === "year-asc" ? "is-selected" : ""}" data-sort-action="${actionName}" data-sort-mode="year-asc">
-            <span class="browse-dropdown-label-row">
+            <span class="browse-menu-row">
+                ${renderMenuIcon("sortAsc")}
                 <span class="browse-dropdown-label">Year: Low to High</span>
                 ${renderDropdownCheck(activeSort === "year-asc")}
             </span>
             <span class="browse-dropdown-meta">Oldest first</span>
         </button>
         <button class="browse-dropdown-item browse-dropdown-display-mode ${activeSort === "title" ? "is-selected" : ""}" data-sort-action="${actionName}" data-sort-mode="title">
-            <span class="browse-dropdown-label-row">
+            <span class="browse-menu-row">
+                ${renderMenuIcon("sortAlpha")}
                 <span class="browse-dropdown-label">Title (A-Z)</span>
                 ${renderDropdownCheck(activeSort === "title")}
             </span>
@@ -4537,14 +4570,16 @@ function renderAlbumDropdown() {
     elements.albumDropdown.innerHTML = `
         <div class="browse-dropdown-section">
             <button class="browse-dropdown-item ${allSelected ? "is-selected" : ""}" data-album-scope="all">
-                <span class="browse-dropdown-label-row">
+                <span class="browse-menu-row">
+                    ${renderMenuIcon("albums")}
                     <span class="browse-dropdown-label">All Albums</span>
                     ${renderDropdownCheck(allSelected)}
                 </span>
                 <span class="browse-dropdown-meta">Browse your full library</span>
             </button>
             <button class="browse-dropdown-item ${favouriteSelected ? "is-selected" : ""}" data-album-scope="favourite">
-                <span class="browse-dropdown-label-row">
+                <span class="browse-menu-row">
+                    ${renderMenuIcon("heart")}
                     <span class="browse-dropdown-label">Favourite</span>
                     ${renderDropdownCheck(favouriteSelected)}
                 </span>
@@ -4559,6 +4594,7 @@ function renderAlbumDropdown() {
 }
 
 function renderSongsDropdown() {
+    const icon = typeof renderMenuIcon === "function" ? renderMenuIcon : () => "";
     const allSelected = state.browseMode === BROWSE_MODE.SONGS &&
         state.settings.songsBrowseScope === "all";
     const groupedSelected = state.browseMode === BROWSE_MODE.SONGS &&
@@ -4567,14 +4603,16 @@ function renderSongsDropdown() {
     elements.songsDropdown.innerHTML = `
         <div class="browse-dropdown-section">
             <button class="browse-dropdown-item ${allSelected ? "is-selected" : ""}" data-songs-scope="all" aria-pressed="${allSelected}">
-                <span class="browse-dropdown-label-row">
+                <span class="browse-menu-row">
+                    ${icon("songs")}
                     <span class="browse-dropdown-label">All Songs</span>
                     ${renderDropdownCheck(allSelected)}
                 </span>
                 <span class="browse-dropdown-meta">Browse all songs</span>
             </button>
             <button class="browse-dropdown-item browse-dropdown-display-mode ${groupedSelected ? "is-selected" : ""}" data-display-action="songs-display" aria-pressed="${groupedSelected}">
-                <span class="browse-dropdown-label-row">
+                <span class="browse-menu-row">
+                    ${icon("groupAlbum")}
                     <span class="browse-dropdown-label">Group by album</span>
                     ${renderDropdownCheck(groupedSelected)}
                 </span>
@@ -4583,7 +4621,8 @@ function renderSongsDropdown() {
         </div>
         <div class="browse-dropdown-section">
             <button class="browse-dropdown-item ${favouriteSelected ? "is-selected" : ""}" data-songs-scope="favourite" aria-pressed="${favouriteSelected}">
-                <span class="browse-dropdown-label-row">
+                <span class="browse-menu-row">
+                    ${icon("heart")}
                     <span class="browse-dropdown-label">Favourite</span>
                     ${renderDropdownCheck(favouriteSelected)}
                 </span>
@@ -4602,7 +4641,10 @@ function renderArtistDropdown() {
     const artistItems = state.artistOptions.length
         ? state.artistOptions.map((artist) => `
             <button class="browse-dropdown-item ${state.browseMode === BROWSE_MODE.ARTIST && (artist.id === state.settings.selectedArtistId || artist.title === state.settings.selectedArtistName) ? "is-selected" : ""}" data-artist-id="${escapeHtml(artist.id)}" data-artist-name="${escapeHtml(artist.title)}">
-                <span class="browse-dropdown-label">${escapeHtml(artist.title)}</span>
+                <span class="browse-menu-row">
+                    ${renderMenuIcon("artistSingle")}
+                    <span class="browse-dropdown-label">${escapeHtml(artist.title)}</span>
+                </span>
                 <span class="browse-dropdown-meta">${escapeHtml(artist.subtitle || "\u00A0")}</span>
             </button>
         `).join("")
@@ -4614,7 +4656,10 @@ function renderArtistDropdown() {
     const albumArtistItems = state.albumArtistOptions.length
         ? state.albumArtistOptions.map((artist) => `
             <button class="browse-dropdown-item ${state.browseMode === BROWSE_MODE.ALBUM_ARTIST && artist.value === state.settings.selectedAlbumArtist ? "is-selected" : ""}" data-album-artist-name="${escapeHtml(artist.value)}">
-                <span class="browse-dropdown-label">${escapeHtml(artist.title)}</span>
+                <span class="browse-menu-row">
+                    ${renderMenuIcon("artistSingle")}
+                    <span class="browse-dropdown-label">${escapeHtml(artist.title)}</span>
+                </span>
                 <span class="browse-dropdown-meta">${escapeHtml(artist.subtitle || "\u00A0")}</span>
             </button>
         `).join("")
@@ -4626,7 +4671,10 @@ function renderArtistDropdown() {
     const composerItems = state.composerOptions.length
         ? state.composerOptions.map((composer) => `
             <button class="browse-dropdown-item ${state.browseMode === BROWSE_MODE.COMPOSER && composer.value === state.settings.selectedComposer ? "is-selected" : ""}" data-composer-name="${escapeHtml(composer.value)}">
-                <span class="browse-dropdown-label">${escapeHtml(composer.title)}</span>
+                <span class="browse-menu-row">
+                    ${renderMenuIcon("songs")}
+                    <span class="browse-dropdown-label">${escapeHtml(composer.title)}</span>
+                </span>
                 <span class="browse-dropdown-meta">${escapeHtml(composer.subtitle || "\u00A0")}</span>
             </button>
         `).join("")
@@ -4639,21 +4687,24 @@ function renderArtistDropdown() {
     elements.artistDropdown.innerHTML = `
         <div class="browse-dropdown-section">
             <button class="browse-dropdown-item ${activePanel === "artist" ? "is-selected" : ""}" data-artist-panel="artist">
-                <span class="browse-dropdown-label-row">
+                <span class="browse-menu-row">
+                    ${renderMenuIcon("artists")}
                     <span class="browse-dropdown-label">Artists</span>
                     ${renderDropdownCheck(activePanel === "artist")}
                 </span>
                 <span class="browse-dropdown-meta">${state.artistOptions.length ? `${state.artistOptions.length} artists` : "Browse artists"}</span>
             </button>
             <button class="browse-dropdown-item ${activePanel === "albumArtist" ? "is-selected" : ""}" data-artist-panel="albumArtist">
-                <span class="browse-dropdown-label-row">
+                <span class="browse-menu-row">
+                    ${renderMenuIcon("artistSingle")}
                     <span class="browse-dropdown-label">Album Artists</span>
                     ${renderDropdownCheck(activePanel === "albumArtist")}
                 </span>
                 <span class="browse-dropdown-meta">${state.albumArtistOptions.length ? `${state.albumArtistOptions.length} album artists` : "Browse album artists"}</span>
             </button>
             <button class="browse-dropdown-item ${activePanel === "composer" ? "is-selected" : ""}" data-artist-panel="composer">
-                <span class="browse-dropdown-label-row">
+                <span class="browse-menu-row">
+                    ${renderMenuIcon("songs")}
                     <span class="browse-dropdown-label">Composers</span>
                     ${renderDropdownCheck(activePanel === "composer")}
                 </span>
@@ -4682,7 +4733,8 @@ function renderPlaylistDropdown() {
             .map(
                 (playlist) => `
                     <button class="browse-dropdown-item ${playlist.id === state.settings.selectedPlaylistId ? "is-selected" : ""}" data-playlist-id="${escapeHtml(playlist.id)}">
-                        <span class="browse-dropdown-label-row">
+                        <span class="browse-menu-row">
+                            ${renderMenuIcon("playlist")}
                             <span class="browse-dropdown-label">${escapeHtml(playlist.title)}</span>
                             <span class="browse-dropdown-count">${escapeHtml(String(playlist.songCount || 0))}</span>
                         </span>
@@ -4717,7 +4769,10 @@ function renderMoreDropdown() {
         .map(
             (year) => `
                 <button class="browse-dropdown-item ${state.browseMode === BROWSE_MODE.YEAR && state.settings.selectedYear === year ? "is-selected" : ""}" data-year-key="${escapeHtml(year)}">
-                    <span class="browse-dropdown-label">${escapeHtml(year)}</span>
+                    <span class="browse-menu-row">
+                        ${renderMenuIcon("calendar")}
+                        <span class="browse-dropdown-label">${escapeHtml(year)}</span>
+                    </span>
                     <span class="browse-dropdown-meta">${state.settings.selectedYear === year ? "Selected" : "\u00A0"}</span>
                 </button>
             `
@@ -4727,7 +4782,10 @@ function renderMoreDropdown() {
         .map(
             (genre) => `
                 <button class="browse-dropdown-item ${state.browseMode === BROWSE_MODE.GENRE && state.settings.selectedGenre === genre.value ? "is-selected" : ""}" data-genre-key="${escapeHtml(genre.value)}">
-                    <span class="browse-dropdown-label">${escapeHtml(genre.title)}</span>
+                    <span class="browse-menu-row">
+                        ${renderMenuIcon("tag")}
+                        <span class="browse-dropdown-label">${escapeHtml(genre.title)}</span>
+                    </span>
                     <span class="browse-dropdown-meta">${escapeHtml(genre.subtitle || "\u00A0")}</span>
                 </button>
             `
@@ -4738,11 +4796,17 @@ function renderMoreDropdown() {
         ? `
             <div class="browse-dropdown-sublist">
                 <button class="browse-dropdown-item ${state.browseMode === BROWSE_MODE.RADIO ? "is-selected" : ""}" data-more-mode="${BROWSE_MODE.RADIO}">
-                    <span class="browse-dropdown-label">Saved stations</span>
+                    <span class="browse-menu-row">
+                        ${renderMenuIcon("savedStations")}
+                        <span class="browse-dropdown-label">Saved stations</span>
+                    </span>
                     <span class="browse-dropdown-meta">Stations stored in Navidrome</span>
                 </button>
                 <button class="browse-dropdown-item" data-radio-search>
-                    <span class="browse-dropdown-label">Search stations</span>
+                    <span class="browse-menu-row">
+                        ${renderMenuIcon("search")}
+                        <span class="browse-dropdown-label">Search stations</span>
+                    </span>
                     <span class="browse-dropdown-meta">Find community internet radio</span>
                 </button>
             </div>
@@ -4752,14 +4816,20 @@ function renderMoreDropdown() {
     elements.moreDropdown.innerHTML = `
         <div class="browse-dropdown-section">
             <button class="browse-dropdown-item ${state.activeMorePanel === "radio" ? "is-selected" : ""}" data-more-panel="radio">
-                <span class="browse-dropdown-label">Radio</span>
+                <span class="browse-menu-row">
+                    ${renderMenuIcon("radio")}
+                    <span class="browse-dropdown-label">Radio</span>
+                </span>
                 <span class="browse-dropdown-meta">${state.browseMode === BROWSE_MODE.RADIO ? "Saved stations" : "Listen to internet radio"}</span>
             </button>
             ${radioItems}
         </div>
         <div class="browse-dropdown-section">
             <button class="browse-dropdown-item ${state.activeMorePanel === "year" ? "is-selected" : ""}" data-more-panel="year">
-                <span class="browse-dropdown-label">Years</span>
+                <span class="browse-menu-row">
+                    ${renderMenuIcon("calendar")}
+                    <span class="browse-dropdown-label">Years</span>
+                </span>
                 <span class="browse-dropdown-meta">${escapeHtml(selectedYearTitle)}</span>
             </button>
             ${
@@ -4774,7 +4844,10 @@ function renderMoreDropdown() {
         </div>
         <div class="browse-dropdown-section">
             <button class="browse-dropdown-item ${state.activeMorePanel === "genre" ? "is-selected" : ""}" data-more-panel="genre">
-                <span class="browse-dropdown-label">Genres</span>
+                <span class="browse-menu-row">
+                    ${renderMenuIcon("tag")}
+                    <span class="browse-dropdown-label">Genres</span>
+                </span>
                 <span class="browse-dropdown-meta">${escapeHtml(selectedGenreTitle)}</span>
             </button>
             ${
@@ -4833,24 +4906,39 @@ function renderSettingsDropdown() {
         </div>
         <div class="browse-dropdown-section">
             <button class="browse-dropdown-item" data-settings-action="connect">
-                <span class="browse-dropdown-label">Connect</span>
+                <span class="browse-menu-row">
+                    ${renderMenuIcon("server")}
+                    <span class="browse-dropdown-label">Connect</span>
+                </span>
                 <span class="browse-dropdown-meta">${escapeHtml(getConnectionSummaryText())}</span>
             </button>
             <button class="browse-dropdown-item" data-settings-action="manage-server">
-                <span class="browse-dropdown-label">Music source &amp; Backup</span>
+                <span class="browse-menu-row">
+                    ${renderMenuIcon("folder")}
+                    <span class="browse-dropdown-label">Music source &amp; Backup</span>
+                </span>
             </button>
             <div class="settings-action-row">
                 <button class="browse-dropdown-item" data-settings-action="equalizer">
-                    <span class="browse-dropdown-label">Equalizer</span>
+                    <span class="browse-menu-row">
+                        ${renderMenuIcon("equalizer")}
+                        <span class="browse-dropdown-label">Equalizer</span>
+                    </span>
                 </button>
                 <button class="settings-step-btn equalizer-quick-toggle ${equalizer.settings.enabled ? "is-active" : ""}" data-settings-action="equalizer-toggle" type="button" aria-label="Toggle equalizer" aria-pressed="${equalizer.settings.enabled}" ${equalizer.engine.supported ? "" : "disabled"}>${equalizer.settings.enabled ? "On" : "Off"}</button>
             </div>
             <button class="browse-dropdown-item" data-settings-action="refresh" ${state.connected ? "" : "disabled"}>
-                <span class="browse-dropdown-label">Refresh library</span>
+                <span class="browse-menu-row">
+                    ${renderMenuIcon("refresh")}
+                    <span class="browse-dropdown-label">Refresh library</span>
+                </span>
                 <span class="browse-dropdown-meta">Reload albums, songs, and playlists</span>
             </button>
             <button class="browse-dropdown-item" data-settings-action="export" ${state.connected ? "" : "disabled"}>
-                <span class="browse-dropdown-label">Export music lists</span>
+                <span class="browse-menu-row">
+                    ${renderMenuIcon("download")}
+                    <span class="browse-dropdown-label">Export music lists</span>
+                </span>
                 <span class="browse-dropdown-meta">Favourite songs, albums, and playlists</span>
             </button>
         </div>

@@ -59,7 +59,7 @@
     --menu-popover-radius: 5px;
     --menu-popover-min-width: 184px;
     --menu-popover-max-width: 240px;
-    --menu-popover-max-height: 250px;
+    --menu-popover-max-height: min(72vh, 420px);
     --menu-item-gap: 2px;
     --menu-item-pad-y: 10px;
     --menu-item-pad-x: 12px;
@@ -2361,6 +2361,32 @@ body.is-player-fullscreen .player-fullscreen-button,
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.browse-menu-row {
+    width: 100%;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.browse-menu-row .browse-dropdown-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.browse-menu-icon {
+    width: 18px;
+    height: 18px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    color: rgba(232, 238, 255, 0.86);
 }
 
 .browse-dropdown-count {
