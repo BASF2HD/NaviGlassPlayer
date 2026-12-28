@@ -82,6 +82,18 @@ function navidromeAlbumCacheKey(requestUrl, albumId) {
   return `${navidromeScopeFromRequest(requestUrl)}|album:${albumId}`;
 }
 
+function clearNavidromeAlbumCacheForScope(scope) {
+  if (!scope) {
+    return;
+  }
+  const prefix = `${scope}|album:`;
+  for (const key of [...navidromeAlbumCache.keys()]) {
+    if (key.startsWith(prefix)) {
+      navidromeAlbumCache.delete(key);
+    }
+  }
+}
+
 function pruneNavidromeAlbumCache() {
   if (navidromeAlbumCache.size <= navidromeAlbumCacheMaxItems) {
     return;
@@ -100,6 +112,7 @@ function buildNavidromeUrlFromClientRequest(requestUrl, path) {
   const upstreamParams = new URLSearchParams(requestUrl.searchParams);
   upstreamParams.delete("__origin");
   upstreamParams.delete("ids");
+  upstreamParams.delete("fresh");
   const originBasePath = origin.pathname.replace(/\/$/, "");
   const upstreamPath = `${originBasePath}${path}`.replace(/\/{2,}/g, "/");
   const upstreamUrl = new URL(upstreamPath, origin);
@@ -119,18 +132,22 @@ async function fetchNavidromeJsonFromClientRequest(requestUrl, path) {
 
 async function getCachedNavidromeAlbum(requestUrl, albumId) {
   const key = navidromeAlbumCacheKey(requestUrl, albumId);
+  const bypassCache = /^(1|true|yes)$/i.test(String(requestUrl.searchParams.get("fresh") || ""));
   const now = Date.now();
-  const cached = navidromeAlbumCache.get(key);
-  if (cached && now - cached.createdAt < navidromeAlbumCacheTtlMs) {
-    cached.lastUsed = now;
-    return cached.payload;
-  }
-  if (navidromeAlbumInflight.has(key)) {
-    return navidromeAlbumInflight.get(key);
+  if (!bypassCache) {
+    const cached = navidromeAlbumCache.get(key);
+    if (cached && now - cached.createdAt < navidromeAlbumCacheTtlMs) {
+      cached.lastUsed = now;
+      return cached.payload;
+    }
+    if (navidromeAlbumInflight.has(key)) {
+      return navidromeAlbumInflight.get(key);
+    }
   }
 
   const albumRequestUrl = new URL(requestUrl.toString());
   albumRequestUrl.searchParams.set("id", albumId);
+  albumRequestUrl.searchParams.delete("fresh");
   const loadPromise = fetchNavidromeJsonFromClientRequest(albumRequestUrl, "/rest/getAlbum.view")
     .then((payload) => {
       navidromeAlbumCache.set(key, { createdAt: Date.now(), lastUsed: Date.now(), payload });
@@ -823,6 +840,7 @@ async function serveStatic(req, res, requestUrl) {
 }
 
 function proxyToNavidrome(req, res, requestUrl) {
+  const cacheScope = navidromeScopeFromRequest(requestUrl);
   const origin = getNavidromeTarget(
     allowClientOriginOverride ? requestUrl.searchParams.get("__origin") : ""
   );
@@ -830,6 +848,11 @@ function proxyToNavidrome(req, res, requestUrl) {
 
   const originBasePath = origin.pathname.replace(/\/$/, "");
   const requestPath = requestUrl.pathname.replace(/^\/navidrome/, "") || "/";
+  const isFavouriteMutation = /^\/rest\/(?:un)?star(?:\.view)?$/i.test(requestPath);
+  const isCacheableMedia = /^\/rest\/(?:getCoverArt|stream|getTranscodeStream|download)(?:\.view)?$/i.test(requestPath);
+  if (isFavouriteMutation) {
+    clearNavidromeAlbumCacheForScope(cacheScope);
+  }
   const upstreamPath = `${originBasePath}${requestPath}`.replace(/\/{2,}/g, "/");
   const upstreamUrl = new URL(upstreamPath, origin);
   upstreamUrl.search = requestUrl.searchParams.toString();
@@ -846,8 +869,14 @@ function proxyToNavidrome(req, res, requestUrl) {
       headers
     },
     (proxyRes) => {
+      if (isFavouriteMutation) {
+        clearNavidromeAlbumCacheForScope(cacheScope);
+      }
       const responseHeaders = { ...proxyRes.headers };
       delete responseHeaders["content-security-policy"];
+      if (!isCacheableMedia) {
+        responseHeaders["cache-control"] = "no-store";
+      }
 
       res.writeHead(proxyRes.statusCode || 502, responseHeaders);
       proxyRes.pipe(res);

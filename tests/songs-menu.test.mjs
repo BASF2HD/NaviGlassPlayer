@@ -140,3 +140,74 @@ test("Songs cache rejects entries from a different scope or grouping", async () 
     assert.equal(context.isBrowseCacheValueValid("songs|favourite|album|year-desc|0", cache), false);
     assert.equal(context.isBrowseCacheValueValid("songs|all|song|year-desc|0", cache), false);
 });
+
+test("Clicking Favourite repeatedly keeps Favourite selected instead of flipping to All Songs", async () => {
+    const { state, checked, click } = fixture();
+    const scope = (songsScope) => click("button[data-songs-scope]", { songsScope });
+    const favouriteChecked = () => checked('data-songs-scope="favourite"');
+    const allChecked = () => checked('data-songs-scope="all"');
+
+    await scope("favourite");
+    assert.equal(state.settings.songsBrowseScope, "favourite");
+    assert.equal(favouriteChecked(), true);
+
+    await scope("favourite");
+    assert.equal(state.settings.songsBrowseScope, "favourite");
+    assert.equal(favouriteChecked(), true);
+    assert.equal(allChecked(), false);
+});
+
+test("Live favourite browse views never use or persist stale browse cache", () => {
+    const { context } = fixture();
+    assert.equal(context.isLiveFavouriteCacheKey("songs|favourite|song|year-desc|0"), true);
+    assert.equal(context.isLiveFavouriteCacheKey("songs|favourite|album|year-desc|0"), true);
+    assert.equal(context.isLiveFavouriteCacheKey("album|favourite|year-desc|alphabeticalByName|0"), true);
+    assert.equal(context.isLiveFavouriteCacheKey("starred|0"), true);
+    assert.equal(context.isLiveFavouriteCacheKey("songs|all|song|year-desc|0"), false);
+    assert.equal(context.isLiveFavouriteCacheKey("album|all|year-desc|alphabeticalByName|0"), false);
+});
+
+test("fetchStarredSongs waits for in-flight favourite mutations and keeps tracks starred", async () => {
+    let releaseStar;
+    const starOrder = [];
+    const ctx = {
+        BROWSE_MODE: { STARRED: "starred", ALBUM: "album", SONGS: "songs" },
+        pendingFavouriteMutationPromises: new Map([
+            ["track:song-5", new Promise((resolve) => {
+                releaseStar = () => {
+                    starOrder.push("star-committed");
+                    resolve();
+                };
+            })],
+        ]),
+        liveStarredTrackIds: null,
+        liveStarredAlbumIds: null,
+        ensureArray: (value) => Array.isArray(value) ? value : value ? [value] : [],
+        normalizeTrack: (track, opts) => ({ kind: "song", id: String(track.id), title: track.title, starred: Boolean(track.starred), ...opts }),
+        normalizeAlbum: (album) => ({ kind: "album", id: String(album.id), title: album.name, starred: Boolean(album.starred) }),
+        buildAlbumGroupEntries: async () => [],
+        fetchJson: async (path) => {
+            starOrder.push(`fetch:${path}`);
+            return {
+                starred2: {
+                    song: [{ id: "song-5", title: "En Kaadhal Thee" }],
+                    album: [{ id: "alb-1", name: "Irandaam Ulagam" }],
+                },
+            };
+        },
+    };
+    runInNewContext(
+        section("async function awaitPendingFavouriteMutations(", "async function fetchRadioStations("),
+        ctx
+    );
+
+    const loading = ctx.fetchStarredSongs();
+    setTimeout(releaseStar, 10);
+    const songs = await loading;
+    assert.deepEqual(starOrder, ["star-committed", "fetch:/rest/getStarred2.view"]);
+    assert.equal(songs.length, 1);
+    assert.equal(songs[0].id, "song-5");
+    assert.equal(songs[0].starred, true);
+    assert.equal(ctx.liveStarredTrackIds.has("song-5"), true);
+    assert.equal(ctx.liveStarredAlbumIds.has("alb-1"), true);
+});

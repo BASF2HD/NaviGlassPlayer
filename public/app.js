@@ -403,6 +403,10 @@ let playlistMembershipCache = new Map();
 let playlistMembershipLoadPromises = new Map();
 let playlistDetailsLoadPromises = new Map();
 let pendingFavouriteMutations = new Set();
+let pendingFavouriteMutationPromises = new Map();
+let mutatedFavouriteAlbumIds = new Set();
+let liveStarredTrackIds = null;
+let liveStarredAlbumIds = null;
 let radioDirectoryLookups = new Map();
 const radioArtworkSaves = new Map();
 const generatedRadioTextures = new WeakSet();
@@ -1165,6 +1169,7 @@ async function fetchJson(path, params = {}) {
 
     for (const authMode of modes) {
         const response = await fetch(buildProxyUrl(path, params, { authMode }), {
+            cache: "no-store",
             headers: { accept: "application/json" },
         });
 
@@ -1201,6 +1206,7 @@ async function fetchServerCachedJson(path, params = {}, { priority = "high" } = 
 
     for (const authMode of modes) {
         const response = await fetch(buildServerApiUrl(path, params, { authMode }), {
+            cache: "no-store",
             headers: { accept: "application/json" },
             priority,
         });
@@ -2685,33 +2691,65 @@ async function fetchPlaylistSongs() {
         : songs;
 }
 
+async function awaitPendingFavouriteMutations() {
+    if (!pendingFavouriteMutationPromises.size) {
+        return;
+    }
+    await Promise.allSettled([...pendingFavouriteMutationPromises.values()]);
+}
+
+function recordStarredSnapshot(starred2) {
+    if (!starred2 || typeof starred2 !== "object") {
+        return;
+    }
+    liveStarredTrackIds = new Set(
+        ensureArray(starred2.song)
+            .map((track) => String(track?.id || "").trim())
+            .filter(Boolean)
+    );
+    liveStarredAlbumIds = new Set(
+        ensureArray(starred2.album)
+            .map((album) => String(album?.id || "").trim())
+            .filter(Boolean)
+    );
+}
+
 async function fetchStarredSongs() {
+    await awaitPendingFavouriteMutations();
     const payload = await fetchJson("/rest/getStarred2.view");
-    return ensureArray(payload.starred2?.song).map((track, index) =>
-        normalizeTrack(track, {
+    recordStarredSnapshot(payload.starred2);
+    return ensureArray(payload.starred2?.song).map((track, index) => ({
+        ...normalizeTrack(track, {
             source: BROWSE_MODE.STARRED,
             contextId: BROWSE_MODE.STARRED,
             key: `song:starred:${track.id || index}`,
             index,
-        })
-    );
+        }),
+        starred: track?.starred !== false,
+    }));
 }
 
 async function fetchStarredAlbums() {
+    await awaitPendingFavouriteMutations();
     const payload = await fetchJson("/rest/getStarred2.view");
-    const albums = ensureArray(payload.starred2?.album).map(normalizeAlbum);
+    recordStarredSnapshot(payload.starred2);
+    const albums = ensureArray(payload.starred2?.album).map((album) => ({
+        ...normalizeAlbum(album),
+        starred: album?.starred !== false,
+    }));
     if (albums.length) {
         return albums;
     }
 
-    const songs = ensureArray(payload.starred2?.song).map((track, index) =>
-        normalizeTrack(track, {
+    const songs = ensureArray(payload.starred2?.song).map((track, index) => ({
+        ...normalizeTrack(track, {
             source: BROWSE_MODE.ALBUM,
             contextId: "favourite",
             key: `song:album-favourite:${track.id || index}`,
             index,
-        })
-    );
+        }),
+        starred: track?.starred !== false,
+    }));
     return await buildAlbumGroupEntries(songs, { source: BROWSE_MODE.ALBUM, contextId: "favourite" });
 }
 
@@ -3091,6 +3129,32 @@ function browseModeFromCacheKey(cacheKey = "") {
     return decodeURIComponent(String(cacheKey).split("|", 1)[0] || "");
 }
 
+function isLiveFavouriteBrowseMode(mode = state.browseMode) {
+    const albumMode = BROWSE_MODE.ALBUM || "album";
+    const songsMode = BROWSE_MODE.SONGS || "songs";
+    const starredMode = BROWSE_MODE.STARRED || "starred";
+    return mode === starredMode ||
+        (mode === songsMode && state.settings.songsBrowseScope === "favourite") ||
+        (mode === albumMode && state.settings.albumBrowseScope === "favourite");
+}
+
+function isLiveFavouriteCacheKey(cacheKey = "") {
+    const albumMode = BROWSE_MODE.ALBUM || "album";
+    const songsMode = BROWSE_MODE.SONGS || "songs";
+    const starredMode = BROWSE_MODE.STARRED || "starred";
+    const parts = String(cacheKey || "").split("|").map((part) => {
+        try {
+            return decodeURIComponent(part);
+        } catch {
+            return part;
+        }
+    });
+    const mode = parts[0] || "";
+    const scope = parts[1] || "";
+    return mode === starredMode ||
+        ((mode === songsMode || mode === albumMode) && scope === "favourite");
+}
+
 function isSearchResultEntry(entry) {
     return entry?.source === BROWSE_MODE.SEARCH || String(entry?.key || "").startsWith("song:search:");
 }
@@ -3156,7 +3220,7 @@ function getBrowseEntryCache(cacheKey = getBrowseEntryCacheKey()) {
 
 function setBrowseEntryCache(cacheKey = activeBrowseEntryCacheKey) {
     const key = cacheKey;
-    if (!key || state.browseMode === BROWSE_MODE.SEARCH) {
+    if (!key || state.browseMode === BROWSE_MODE.SEARCH || isLiveFavouriteCacheKey(key)) {
         return;
     }
     const cacheValue = {
@@ -3235,6 +3299,9 @@ function invalidateLibraryCaches({ persistent = true } = {}) {
         drawerDetailPrefetchTimerId = 0;
     }
     state.detailsCache.clear();
+    mutatedFavouriteAlbumIds.clear();
+    liveStarredTrackIds = null;
+    liveStarredAlbumIds = null;
     state.artistOptions = [];
     state.albumArtistOptions = [];
     state.albumArtistAlbumCache = [];
@@ -3244,21 +3311,28 @@ function invalidateLibraryCaches({ persistent = true } = {}) {
     state.genreOptions = [];
 }
 
-async function ensureAlbumDetails(albumId, { prefetch = false } = {}) {
-    const key = `album:${albumId}`;
-    if (state.detailsCache.has(key)) {
+async function ensureAlbumDetails(albumId, { prefetch = false, fresh = false } = {}) {
+    const normalizedAlbumId = String(albumId || "");
+    const key = `album:${normalizedAlbumId}`;
+    const bypassServerCache = fresh || (typeof mutatedFavouriteAlbumIds !== "undefined" && mutatedFavouriteAlbumIds.has(normalizedAlbumId));
+    if (!bypassServerCache && state.detailsCache.has(key)) {
         return state.detailsCache.get(key);
     }
-    if (albumDetailsLoadPromises.has(key)) {
+    if (!bypassServerCache && albumDetailsLoadPromises.has(key)) {
         return albumDetailsLoadPromises.get(key);
     }
     const scope = getLibraryCacheScope();
     const loadPromise = (async () => {
-        const payload = await fetchServerCachedJson("/api/cache/navidrome/album", { id: albumId },
-            { priority: prefetch ? "low" : "high" });
+        const payload = bypassServerCache
+            ? await fetchJson("/rest/getAlbum.view", { id: normalizedAlbumId })
+            : await fetchServerCachedJson("/api/cache/navidrome/album", { id: normalizedAlbumId },
+                { priority: prefetch ? "low" : "high" });
         const album = normalizeAlbum(payload.album || {});
-        album.tracks = ensureArray(payload.album?.song).map((track, index) =>
-            normalizeTrack(track, {
+        if (typeof liveStarredAlbumIds !== "undefined" && liveStarredAlbumIds && album.id) {
+            album.starred = liveStarredAlbumIds.has(album.id);
+        }
+        album.tracks = ensureArray(payload.album?.song).map((track, index) => {
+            const normalized = normalizeTrack(track, {
                 source: "album",
                 contextId: album.id,
                 albumId: album.id,
@@ -3270,8 +3344,12 @@ async function ensureAlbumDetails(albumId, { prefetch = false } = {}) {
                 year: album.year,
                 key: `song:album:${album.id}:${track.id || index}`,
                 index,
-            })
-        );
+            });
+            if (typeof liveStarredTrackIds !== "undefined" && liveStarredTrackIds && normalized.id) {
+                normalized.starred = liveStarredTrackIds.has(normalized.id);
+            }
+            return normalized;
+        });
         if (scope === getLibraryCacheScope()) state.detailsCache.set(key, album);
         return album;
     })().finally(() => {
@@ -3418,6 +3496,10 @@ async function getDrawerContextForEntry(entry) {
             playlistName: "",
             albumId: entry.id,
             albumYear: entry.year || commonAlbumYear(entry.groupTracks.map((track) => track.year)),
+            albumStarred: Boolean(
+                entry.starred ||
+                (typeof liveStarredAlbumIds !== "undefined" && liveStarredAlbumIds?.has(String(entry.id || "")))
+            ),
             items,
         };
     }
@@ -3832,9 +3914,14 @@ async function reloadBrowseEntries({ preferredKey = null, animate = false, reset
     const nextBrowseCacheKey = getBrowseEntryCacheKey(nextBrowseMode);
     const songsSelectionChanged = () => nextBrowseMode === BROWSE_MODE.SONGS &&
         (state.browseMode !== nextBrowseMode || getBrowseEntryCacheKey(nextBrowseMode) !== nextBrowseCacheKey);
-    const isSavedRadio = nextBrowseMode === BROWSE_MODE.RADIO;
-    let cachedBrowse = isSavedRadio ? null : getBrowseEntryCache(nextBrowseCacheKey);
-    if (!cachedBrowse && !isSavedRadio) {
+    const isLiveFavourite = typeof isLiveFavouriteBrowseMode === "function"
+        ? isLiveFavouriteBrowseMode(nextBrowseMode)
+        : nextBrowseMode === BROWSE_MODE.STARRED ||
+            (nextBrowseMode === BROWSE_MODE.SONGS && state.settings?.songsBrowseScope === "favourite") ||
+            (nextBrowseMode === BROWSE_MODE.ALBUM && state.settings?.albumBrowseScope === "favourite");
+    const bypassBrowseCache = nextBrowseMode === BROWSE_MODE.RADIO || isLiveFavourite;
+    let cachedBrowse = bypassBrowseCache ? null : getBrowseEntryCache(nextBrowseCacheKey);
+    if (!cachedBrowse && !bypassBrowseCache) {
         cachedBrowse = await getPersistentBrowseEntryCache(nextBrowseCacheKey);
         if (requestId !== browseLoadId || songsSelectionChanged()) {
             return;
@@ -5302,7 +5389,10 @@ function normalizeSearchText(value) {
 function filterLocalSearchEntries(entries, query) {
     const match = normalizeSearchText(query);
     return entries.filter((entry) => {
-        const text = [entry.title, entry.artist, entry.album, entry.subtitle, entry.genre, entry.year]
+        const groupText = Array.isArray(entry.groupTracks)
+            ? entry.groupTracks.flatMap((track) => [track?.title, track?.artist]).filter(Boolean)
+            : [];
+        const text = [entry.title, entry.artist, entry.album, entry.subtitle, entry.genre, entry.year, ...groupText]
             .filter(Boolean).join(" ");
         return match ? normalizeSearchText(text).includes(match)
             : normalizeIdentityText(text).includes(normalizeIdentityText(query));
@@ -8995,7 +9085,19 @@ function mutateTrackCollection(collection, trackId, mutator) {
 
 function updateTrackEverywhere(trackId, mutator) {
     mutateTrackCollection(browseEntries, trackId, mutator);
+    for (const entry of browseEntries) {
+        if (Array.isArray(entry?.groupTracks)) {
+            mutateTrackCollection(entry.groupTracks, trackId, mutator);
+        }
+    }
     mutateTrackCollection(state.playbackQueue, trackId, mutator);
+    if (Array.isArray(state.drawerContext?.items)) {
+        for (const item of state.drawerContext.items) {
+            if (item?.track?.id === trackId) {
+                mutator(item.track);
+            }
+        }
+    }
     if (state.currentTrack?.id === trackId) {
         mutator(state.currentTrack);
     }
@@ -9007,46 +9109,104 @@ function updateTrackEverywhere(trackId, mutator) {
 }
 
 function updateAlbumEverywhere(albumId, mutator) {
-    if (!albumId) {
+    const normalizedId = String(albumId || "");
+    if (!normalizedId) {
         return;
     }
     for (const entry of browseEntries) {
-        if (entry?.kind === "album" && entry.id === albumId) {
+        if (
+            entry?.kind === "album" &&
+            (String(entry.id || "") === normalizedId ||
+                (Array.isArray(entry.groupAlbumIds) && entry.groupAlbumIds.map(String).includes(normalizedId)))
+        ) {
             mutator(entry);
         }
     }
-    if (state.drawerContext?.albumId === albumId) {
+    if (String(state.drawerContext?.albumId || "") === normalizedId) {
         mutator(state.drawerContext);
     }
-    const albumKey = `album:${albumId}`;
+    const albumKey = `album:${normalizedId}`;
     const cachedAlbum = state.detailsCache.get(albumKey);
     if (cachedAlbum) {
         mutator(cachedAlbum);
     }
 }
 
+function resolveAlbumIdsForFavouriteMutation(albumId, entry = null) {
+    const normalizedId = String(albumId || "");
+    const ids = new Set();
+    if (normalizedId) {
+        ids.add(normalizedId);
+    }
+    const candidates = [entry, getCurrentBrowseEntry()].filter(Boolean);
+    for (const item of candidates) {
+        if (
+            Array.isArray(item.groupAlbumIds) &&
+            (item === entry ||
+                String(item.id || "") === normalizedId ||
+                item.groupAlbumIds.map(String).includes(normalizedId))
+        ) {
+            for (const id of item.groupAlbumIds) {
+                if (id) {
+                    ids.add(String(id));
+                }
+            }
+        }
+    }
+    return [...ids];
+}
+
+function trackFavouriteMutationPromise(mutationKey, work) {
+    const promise = Promise.resolve().then(work).finally(() => {
+        if (pendingFavouriteMutationPromises.get(mutationKey) === promise) {
+            pendingFavouriteMutationPromises.delete(mutationKey);
+        }
+    });
+    pendingFavouriteMutationPromises.set(mutationKey, promise);
+    return promise;
+}
+
 async function toggleTrackFavourite(track) {
     if (!track?.id) {
         return;
     }
-    const mutationKey = `track:${track.id}`;
+    const trackId = String(track.id);
+    const mutationKey = `track:${trackId}`;
     if (pendingFavouriteMutations.has(mutationKey)) {
         return;
     }
     const nextStarred = !track.starred;
+    const albumId = String(track.albumId || track.drawerAlbumId || state.drawerContext?.albumId || "");
     pendingFavouriteMutations.add(mutationKey);
-    updateTrackEverywhere(track.id, (item) => {
+    if (liveStarredTrackIds) {
+        if (nextStarred) liveStarredTrackIds.add(trackId);
+        else liveStarredTrackIds.delete(trackId);
+    }
+    if (albumId) {
+        mutatedFavouriteAlbumIds.add(albumId);
+    }
+    invalidateBrowseEntryCache();
+    updateTrackEverywhere(trackId, (item) => {
         item.starred = nextStarred;
     });
     updateBrowseMenuCounts();
     renderSongsDrawer();
     updateBrowseSummary();
     try {
-        await fetchJson(nextStarred ? "/rest/star.view" : "/rest/unstar.view", { id: track.id });
+        await trackFavouriteMutationPromise(mutationKey, () =>
+            fetchJson(nextStarred ? "/rest/star.view" : "/rest/unstar.view", { id: trackId })
+        );
         invalidateBrowseEntryCache();
+        if (isLiveFavouriteBrowseMode(state.browseMode)) {
+            await reloadBrowseEntries({ animate: false });
+        }
         flashStatus(nextStarred ? `Starred ${track.title}` : `Removed star from ${track.title}`);
     } catch (error) {
-        updateTrackEverywhere(track.id, (item) => {
+        if (liveStarredTrackIds) {
+            if (nextStarred) liveStarredTrackIds.delete(trackId);
+            else liveStarredTrackIds.add(trackId);
+        }
+        updateTrackEverywhere(trackId, (item) => {
             item.starred = !nextStarred;
         });
         updateBrowseMenuCounts();
@@ -9068,23 +9228,45 @@ async function toggleAlbumFavourite(albumEntry) {
         return;
     }
     const nextStarred = !albumEntry.starred;
+    const albumIds = resolveAlbumIdsForFavouriteMutation(albumId, albumEntry);
     pendingFavouriteMutations.add(mutationKey);
-    updateAlbumEverywhere(albumId, (item) => {
-        item.starred = nextStarred;
-        item.albumStarred = nextStarred;
-    });
+    for (const id of albumIds) {
+        mutatedFavouriteAlbumIds.add(id);
+        if (liveStarredAlbumIds) {
+            if (nextStarred) liveStarredAlbumIds.add(id);
+            else liveStarredAlbumIds.delete(id);
+        }
+        updateAlbumEverywhere(id, (item) => {
+            item.starred = nextStarred;
+            item.albumStarred = nextStarred;
+        });
+    }
+    invalidateBrowseEntryCache();
     updateBrowseMenuCounts();
     renderSongsDrawer();
     updateBrowseSummary();
     try {
-        await fetchJson(nextStarred ? "/rest/star.view" : "/rest/unstar.view", { albumId });
+        await trackFavouriteMutationPromise(mutationKey, () =>
+            Promise.all(albumIds.map((id) =>
+                fetchJson(nextStarred ? "/rest/star.view" : "/rest/unstar.view", { albumId: id })
+            ))
+        );
         invalidateBrowseEntryCache();
+        if (isLiveFavouriteBrowseMode(state.browseMode)) {
+            await reloadBrowseEntries({ animate: false });
+        }
         flashStatus(nextStarred ? `Favourited album ${albumEntry.title}` : `Removed favourite from album ${albumEntry.title}`);
     } catch (error) {
-        updateAlbumEverywhere(albumId, (item) => {
-            item.starred = !nextStarred;
-            item.albumStarred = !nextStarred;
-        });
+        for (const id of albumIds) {
+            if (liveStarredAlbumIds) {
+                if (nextStarred) liveStarredAlbumIds.delete(id);
+                else liveStarredAlbumIds.add(id);
+            }
+            updateAlbumEverywhere(id, (item) => {
+                item.starred = !nextStarred;
+                item.albumStarred = !nextStarred;
+            });
+        }
         updateBrowseMenuCounts();
         renderSongsDrawer();
         updateBrowseSummary();
@@ -9106,23 +9288,45 @@ async function toggleDrawerAlbumFavourite() {
     }
     const nextStarred = !state.drawerContext.albumStarred;
     const title = state.drawerContext.title;
+    const albumIds = resolveAlbumIdsForFavouriteMutation(albumId);
     pendingFavouriteMutations.add(mutationKey);
-    updateAlbumEverywhere(albumId, (item) => {
-        item.starred = nextStarred;
-        item.albumStarred = nextStarred;
-    });
+    for (const id of albumIds) {
+        mutatedFavouriteAlbumIds.add(id);
+        if (liveStarredAlbumIds) {
+            if (nextStarred) liveStarredAlbumIds.add(id);
+            else liveStarredAlbumIds.delete(id);
+        }
+        updateAlbumEverywhere(id, (item) => {
+            item.starred = nextStarred;
+            item.albumStarred = nextStarred;
+        });
+    }
+    invalidateBrowseEntryCache();
     updateBrowseMenuCounts();
     renderSongsDrawer();
     updateBrowseSummary();
     try {
-        await fetchJson(nextStarred ? "/rest/star.view" : "/rest/unstar.view", { albumId });
+        await trackFavouriteMutationPromise(mutationKey, () =>
+            Promise.all(albumIds.map((id) =>
+                fetchJson(nextStarred ? "/rest/star.view" : "/rest/unstar.view", { albumId: id })
+            ))
+        );
         invalidateBrowseEntryCache();
+        if (isLiveFavouriteBrowseMode(state.browseMode)) {
+            await reloadBrowseEntries({ animate: false });
+        }
         flashStatus(nextStarred ? `Favourited album ${title}` : `Removed favourite from album ${title}`);
     } catch (error) {
-        updateAlbumEverywhere(albumId, (item) => {
-            item.starred = !nextStarred;
-            item.albumStarred = !nextStarred;
-        });
+        for (const id of albumIds) {
+            if (liveStarredAlbumIds) {
+                if (nextStarred) liveStarredAlbumIds.delete(id);
+                else liveStarredAlbumIds.add(id);
+            }
+            updateAlbumEverywhere(id, (item) => {
+                item.starred = !nextStarred;
+                item.albumStarred = !nextStarred;
+            });
+        }
         updateBrowseMenuCounts();
         renderSongsDrawer();
         updateBrowseSummary();
@@ -10390,10 +10594,7 @@ function setupInput() {
         const scopeOption = event.target.closest("button[data-songs-scope]");
         if (scopeOption) {
             const requestedScope = scopeOption.dataset.songsScope === "favourite" ? "favourite" : "all";
-            state.settings.songsBrowseScope =
-                requestedScope === "favourite" && state.settings.songsBrowseScope === "favourite"
-                    ? "all"
-                    : requestedScope;
+            state.settings.songsBrowseScope = requestedScope;
             saveSettings();
             await setBrowseMode(BROWSE_MODE.SONGS);
             return;
